@@ -1,11 +1,12 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { Mail, Lock, User, Calendar, ArrowRight, CheckCircle2, Globe } from "lucide-react";
+import { Mail, Lock, User, ArrowRight, CheckCircle2, Globe } from "lucide-react";
 import { loginUser, loginWithGoogleToken, registerUser, updateProfile } from "@/lib/api";
 import { getT } from "@/lib/i18n";
 import { StoredSession } from "@/lib/offlineAuth";
 import { AppLang } from "@/lib/types";
+import BirthDatePicker from "./BirthDatePicker";
 import BrandLogo from "./BrandLogo";
 
 declare global {
@@ -253,16 +254,12 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
 
             <div>
               <label className="block text-xs font-medium text-[#A8A69E] mb-1">{t.birthDate}</label>
-              <div className="relative">
-                <Calendar className="w-4 h-4 text-[#7D7B73] absolute left-3 top-3" />
-                <input
-                  type="date"
-                  required
-                  value={dateNaissance}
-                  onChange={(e) => setDateNaissance(e.target.value)}
-                  className="w-full bg-[#1A1A18] border border-[#343430] rounded-xl pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-[#0B6E4F]"
-                />
-              </div>
+              <BirthDatePicker
+                value={dateNaissance}
+                onChange={setDateNaissance}
+                lang={lang}
+                className="bg-[#1A1A18] border-[#343430] text-[#ECECEC]"
+              />
             </div>
 
             {error && <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg p-2.5">{error}</p>}
@@ -338,16 +335,12 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
 
                   <div>
                     <label className="block text-xs font-medium text-[#A8A69E] mb-1">{t.birthDate}</label>
-                    <div className="relative">
-                      <Calendar className="w-4 h-4 text-[#7D7B73] absolute left-3 top-3" />
-                      <input
-                        type="date"
-                        required
-                        value={dateNaissance}
-                        onChange={(e) => setDateNaissance(e.target.value)}
-                        className="w-full bg-[#1A1A18] border border-[#343430] rounded-xl pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-[#0B6E4F]"
-                      />
-                    </div>
+                    <BirthDatePicker
+                      value={dateNaissance}
+                      onChange={setDateNaissance}
+                      lang={lang}
+                      className="bg-[#1A1A18] border-[#343430] text-[#ECECEC]"
+                    />
                   </div>
                 </>
               )}

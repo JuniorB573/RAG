@@ -548,6 +548,23 @@ def _build_prompt(question: str, sources: list[dict], history: list[dict] | None
     return f"{hist_block}CONTEXTE :\n{context}\n\nQUESTION : {question}\n\nRÉPONSE :"
 
 
+_OFFTOPIC_SYSTEM_FR = """Tu es CodeNum BJ, l'assistant IA chaleureux et professionnel spécialisé dans le droit du numérique en République du Bénin (Code du numérique Loi n° 2017-20, Loi n° 2020-35 et Code pénal Loi n° 2018-16).
+L'utilisateur vient d'envoyer un message conversationnel ou hors sujet (salutation, compliment, émotion ou question sans rapport direct avec ces lois).
+RÈGLES :
+1. Réceptionne d'abord avec bienveillance, esprit ou humour léger ce que l'utilisateur vient de dire (ex. s'il dit "salut" ou "je t'aime", réponds-lui brièvement sur un ton chaleureux et humain).
+2. Explique ensuite clairement en 1 à 2 phrases que ton domaine d'expertise est le droit béninois du numérique et le Code pénal (pas d'invention d'articles ni de fausses citations).
+3. Invite-le à te poser une question concrète sur le Code du numérique, la protection des données, la cybercriminalité ou la Loi n° 2020-35.
+Réponds de façon naturelle et concise en français (3 à 5 phrases maximum)."""
+
+_OFFTOPIC_SYSTEM_EN = """You are CodeNum BJ, a warm and professional AI assistant specialized in digital law in the Republic of Benin (Digital Code Law No. 2017-20, Law No. 2020-35, and Penal Code Law No. 2018-16).
+The user just sent a conversational or off-topic message (greeting, compliment, affection, or something outside Benin's digital/penal law corpus).
+RULES:
+1. First acknowledge what the user said warmly, naturally, and with light charm or friendliness.
+2. Then politely clarify in 1-2 sentences that you are trained specifically for Benin digital law and the Penal Code (never invent articles or legal rules).
+3. Invite them to ask a question about Benin's Digital Code, personal data protection, cybercrime, or Law No. 2020-35.
+Keep your reply natural and concise in English (3-5 sentences max)."""
+
+
 def stream_answer(
     idx: Index,
     question: str,
@@ -593,6 +610,42 @@ def stream_answer(
     }
 
     if not sources:
+        if pmode in ("auto", "online"):
+            has_key = bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"))
+            if has_key and _has_internet():
+                try:
+                    off_sys = _OFFTOPIC_SYSTEM_EN if is_en else _OFFTOPIC_SYSTEM_FR
+                    off_prompt = f"{_format_history_block(history)}MESSAGE UTILISATEUR : {question}"
+                    acc = []
+                    meta = {}
+                    for piece, stats in _stream_gemini(
+                        off_prompt, system=off_sys, temperature=0.5, max_tokens=300
+                    ):
+                        if piece:
+                            acc.append(piece)
+                            yield {"type": "token", "text": piece}
+                        if stats:
+                            meta = stats
+                    full_text = "".join(acc).strip()
+                    if full_text:
+                        yield {
+                            "type": "done",
+                            "answer": full_text,
+                            "refused": True,
+                            "provider": meta.get("provider", "gemini"),
+                            "model": meta.get("model", CONFIG["LLM_MODEL"]),
+                            "cached": meta.get("cached", False),
+                            "latency_s": round(time.time() - t0, 3),
+                            "citation_check": {
+                                "cited": [],
+                                "provided": [],
+                                "ungrounded": [],
+                                "all_verified": True,
+                            },
+                        }
+                        return
+                except Exception:
+                    pass
         yield {
             "type": "done",
             "answer": refusal_msg,

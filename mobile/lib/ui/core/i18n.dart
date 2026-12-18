@@ -15,8 +15,7 @@ class AppStrings {
   String get register => isEn ? 'Register' : 'Inscription';
   String get lastName => isEn ? 'Last name' : 'Nom';
   String get firstName => isEn ? 'First name' : 'Prénom';
-  String get birthDate =>
-      isEn ? 'Date of birth (YYYY-MM-DD)' : 'Date de naissance (AAAA-MM-JJ)';
+  String get birthDate => isEn ? 'Date of birth' : 'Date de naissance';
   String get email => isEn ? 'Email address' : 'Adresse email';
   String get password => isEn ? 'Password' : 'Mot de passe';
   String get requiredField => isEn ? 'Required' : 'Obligatoire';
@@ -42,6 +41,7 @@ class AppStrings {
   String get noThreads =>
       isEn ? 'No saved conversations' : 'Aucune discussion enregistrée';
   String get rename => isEn ? 'Rename' : 'Renommer';
+  String get exportPdf => isEn ? 'Export PDF' : 'Exporter en PDF';
   String get pin => isEn ? 'Pin' : 'Épingler';
   String get unpin => isEn ? 'Unpin' : 'Désépingler';
   String get deleteChat => isEn ? 'Delete' : 'Supprimer';

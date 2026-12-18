@@ -25,10 +25,10 @@ from rag_engine import (  # noqa: E402
     DISCLAIMER,
     Index,
     answer,
+    ensure_user_from_token,
     get_cross_encoder,
     get_embedder,
     get_runtime_status,
-    get_user_by_id,
     login_or_register_google,
     login_user,
     register_user,
@@ -127,7 +127,7 @@ def _require_user(authorization: str | None = Header(default=None)) -> dict:
     payload = verify_token(token)
     if not payload:
         raise HTTPException(status_code=401, detail="Session expirée ou invalide.")
-    user = get_user_by_id(payload["sub"])
+    user = ensure_user_from_token(payload)
     if not user:
         raise HTTPException(status_code=401, detail="Utilisateur introuvable.")
     return user

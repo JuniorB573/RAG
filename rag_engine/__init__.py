@@ -1,6 +1,7 @@
 """Package rag_engine pour l'assistant juridique sur les lois numériques du Bénin."""
 
 from .auth import (
+    ensure_user_from_token,
     get_user_by_id,
     login_or_register_google,
     login_user,
@@ -95,6 +96,7 @@ __all__ = [
     "contextualize_question",
     "dense_search",
     "direct_article_search",
+    "ensure_user_from_token",
     "expand_legal_terms",
     "expand_query",
     "extract_direct_article_refs",

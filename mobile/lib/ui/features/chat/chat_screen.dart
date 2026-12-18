@@ -3,7 +3,9 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 import '../../../data/models/app_models.dart';
+import '../../core/birth_date_field.dart';
 import '../../core/clean_markdown.dart';
+import '../../core/export_pdf.dart';
 import '../../core/i18n.dart';
 import '../../core/theme.dart';
 import '../auth/auth_view_model.dart';
@@ -239,6 +241,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final prenomCtrl = TextEditingController(text: user.prenom);
     final dobCtrl = TextEditingController(text: user.dateNaissance);
     var selectedLang = widget.authViewModel.lang;
+    String? dialogError;
 
     await showDialog<void>(
       context: context,
@@ -254,10 +257,12 @@ class _ChatScreenState extends State<ChatScreen> {
                   TextField(controller: nomCtrl, decoration: InputDecoration(labelText: t.lastName)),
                   const SizedBox(height: 10),
                   TextField(controller: prenomCtrl, decoration: InputDecoration(labelText: t.firstName)),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: dobCtrl,
-                    decoration: InputDecoration(labelText: t.birthDate),
+                  const SizedBox(height: 12),
+                  BirthDateField(
+                    value: dobCtrl.text,
+                    onChanged: (v) => setDialogState(() => dobCtrl.text = v),
+                    lang: selectedLang,
+                    label: t.birthDate,
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
@@ -271,6 +276,10 @@ class _ChatScreenState extends State<ChatScreen> {
                       if (v != null) setDialogState(() => selectedLang = v);
                     },
                   ),
+                  if (dialogError != null) ...[
+                    const SizedBox(height: 10),
+                    Text(dialogError!, style: const TextStyle(color: Colors.redAccent, fontSize: 12)),
+                  ],
                 ],
               ),
             ),
@@ -285,6 +294,10 @@ class _ChatScreenState extends State<ChatScreen> {
                     dateNaissance: dobCtrl.text,
                     lang: selectedLang,
                   );
+                  if (widget.authViewModel.error != null) {
+                    setDialogState(() => dialogError = widget.authViewModel.error);
+                    return;
+                  }
                   if (ctx.mounted) Navigator.pop(ctx);
                 },
                 child: Text(t.save),
@@ -470,6 +483,13 @@ class _ChatScreenState extends State<ChatScreen> {
                                       vm.togglePinThread(th.id);
                                     } else if (action == 'rename') {
                                       _openRenameDialog(th);
+                                    } else if (action == 'export') {
+                                      Navigator.pop(context);
+                                      exportThreadAsPdf(
+                                        th,
+                                        '${user.prenom} ${user.nom}'.trim(),
+                                        lang,
+                                      );
                                     } else if (action == 'delete') {
                                       vm.deleteThread(th.id);
                                     }
@@ -492,6 +512,16 @@ class _ChatScreenState extends State<ChatScreen> {
                                           const Icon(Icons.edit_outlined, size: 17),
                                           const SizedBox(width: 10),
                                           Text(t.rename),
+                                        ],
+                                      ),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'export',
+                                      child: Row(
+                                        children: [
+                                          const Icon(Icons.picture_as_pdf_outlined, size: 17),
+                                          const SizedBox(width: 10),
+                                          Text(t.exportPdf),
                                         ],
                                       ),
                                     ),

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/birth_date_field.dart';
 import '../../core/i18n.dart';
 import '../../core/theme.dart';
 import 'auth_view_model.dart';
@@ -31,20 +32,6 @@ class _AuthScreenState extends State<AuthScreen> {
     _prenomCtrl.dispose();
     _dobCtrl.dispose();
     super.dispose();
-  }
-
-  Future<void> _pickBirthDate() async {
-    final now = DateTime.now();
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: DateTime(now.year - 22, 1, 1),
-      firstDate: DateTime(1920),
-      lastDate: now,
-    );
-    if (picked != null) {
-      _dobCtrl.text =
-          '${picked.year.toString().padLeft(4, '0')}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
-    }
   }
 
   @override
@@ -184,16 +171,11 @@ class _AuthScreenState extends State<AuthScreen> {
                                 ],
                               ),
                               const SizedBox(height: 12),
-                              TextFormField(
-                                controller: _dobCtrl,
-                                readOnly: true,
-                                onTap: _pickBirthDate,
-                                decoration: InputDecoration(
-                                  labelText: t.birthDate,
-                                  prefixIcon: const Icon(Icons.calendar_today_outlined),
-                                ),
-                                validator: (v) =>
-                                    (v == null || v.trim().isEmpty) ? t.requiredDate : null,
+                              BirthDateField(
+                                value: _dobCtrl.text,
+                                onChanged: (v) => setState(() => _dobCtrl.text = v),
+                                lang: vm.lang,
+                                label: t.birthDate,
                               ),
                               const SizedBox(height: 12),
                             ],

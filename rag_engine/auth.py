@@ -275,6 +275,29 @@ def get_user_by_id(user_id: str, db_path: Path | None = None) -> dict | None:
     return _row_to_user(row) if row else None
 
 
+def ensure_user_from_token(payload: dict, db_path: Path | None = None) -> dict | None:
+    """Retourne l'utilisateur depuis SQLite, ou le réhydrate si la base éphémère a redémarré."""
+    user_id = (payload.get("sub") or "").strip()
+    email_clean = (payload.get("email") or "").strip().lower()
+    if not user_id:
+        return None
+    with _conn(db_path) as con:
+        row = con.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not row and email_clean:
+            row = con.execute("SELECT * FROM users WHERE email = ?", (email_clean,)).fetchone()
+        if not row and email_clean:
+            now = datetime.now(timezone.utc).isoformat()
+            con.execute(
+                """
+                INSERT OR IGNORE INTO users (id, email, password_hash, nom, prenom, date_naissance, lang, auth_provider, created_at)
+                VALUES (?, ?, NULL, '', '', '', 'fr', 'session', ?)
+                """,
+                (user_id, email_clean, now),
+            )
+            row = con.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    return _row_to_user(row) if row else None
+
+
 def update_user_profile(
     user_id: str,
     nom: str,

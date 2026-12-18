@@ -35,10 +35,12 @@ import {
 } from "lucide-react";
 import { fetchFullArticle, fetchHealth, streamChat, updateProfile } from "@/lib/api";
 import { ConversationThread } from "@/lib/conversations";
+import { exportThreadAsPdf } from "@/lib/exportPdf";
 import { getT, stripMarkdownForSpeech } from "@/lib/i18n";
 import { LAW_CATALOG, LawArticle, LawMetaInfo, loadAllLawArticles } from "@/lib/laws";
 import { saveSession, StoredSession } from "@/lib/offlineAuth";
 import { AppLang, ChatMessage, SourceItem } from "@/lib/types";
+import BirthDatePicker from "./BirthDatePicker";
 import BrandLogo from "./BrandLogo";
 import LawLibraryView from "./LawLibraryView";
 
@@ -110,6 +112,8 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   const [profilePrenom, setProfilePrenom] = useState(session.user.prenom);
   const [profileDob, setProfileDob] = useState(session.user.date_naissance);
   const [profileLang, setProfileLang] = useState<AppLang>(session.user.lang === "en" ? "en" : "fr");
+  const [settingsSaving, setSettingsSaving] = useState(false);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
 
   const [isListening, setIsListening] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
@@ -221,6 +225,14 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
     };
     saveSession(updatedSession);
     onSessionUpdate(updatedSession);
+    if (session.user.nom && session.user.prenom && session.user.date_naissance) {
+      updateProfile(session, {
+        nom: session.user.nom,
+        prenom: session.user.prenom,
+        date_naissance: session.user.date_naissance,
+        lang: nextLang,
+      }).catch(() => {});
+    }
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
       setSpeakingMessageId(null);
@@ -500,20 +512,6 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
     );
   };
 
-  const exportMarkdown = () => {
-    const header = `# Conversation CodeNum BJ\n${session.user.prenom} ${session.user.nom}\nDate : ${new Date().toLocaleString(lang === "en" ? "en-US" : "fr-FR")}\n\n---\n\n`;
-    const body = messages
-      .map((m) => `### ${m.role === "user" ? "Question" : "CodeNum BJ"}\n${m.content}`)
-      .join("\n\n---\n\n");
-    const blob = new Blob([header + body], { type: "text/markdown;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `codenumbj-${new Date().toISOString().slice(0, 10)}.md`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
   const openArticle = async (src: SourceItem) => {
     if (!src.article) {
       setArticleModal({ loi: src.loi, article: "Extrait", ctx: src.ctx || "", text: src.text });
@@ -527,20 +525,43 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
     }
   };
 
+  const openSettingsModal = () => {
+    setProfileNom(session.user.nom);
+    setProfilePrenom(session.user.prenom);
+    setProfileDob(session.user.date_naissance);
+    setProfileLang(lang);
+    setSettingsError(null);
+    setShowSettings(true);
+  };
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    const updated = await updateProfile(session, {
-      nom: profileNom,
-      prenom: profilePrenom,
-      date_naissance: profileDob,
-      lang: profileLang,
-    });
-    setLang(profileLang);
+    setSettingsError(null);
+    setSettingsSaving(true);
     try {
-      localStorage.setItem("codenumbj_lang", profileLang);
-    } catch {}
-    onSessionUpdate(updated);
-    setShowSettings(false);
+      const updated = await updateProfile(session, {
+        nom: profileNom,
+        prenom: profilePrenom,
+        date_naissance: profileDob,
+        lang: profileLang,
+      });
+      setLang(profileLang);
+      try {
+        localStorage.setItem("codenumbj_lang", profileLang);
+      } catch {}
+      onSessionUpdate(updated);
+      setShowSettings(false);
+    } catch (err) {
+      setSettingsError(
+        err instanceof Error
+          ? err.message
+          : lang === "en"
+            ? "Could not save profile changes."
+            : "Impossible d'enregistrer les modifications."
+      );
+    } finally {
+      setSettingsSaving(false);
+    }
   };
 
   const pageCls = darkMode ? "bg-[#21211E] text-[#ECECEC]" : "bg-[#FAF9F5] text-[#1F1E1B]";
@@ -705,6 +726,21 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                           <Pencil className="w-3.5 h-3.5 opacity-75" />
                           <span>{t.rename}</span>
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setThreadMenuId(null);
+                            exportThreadAsPdf(
+                              tItem,
+                              `${session.user.prenom} ${session.user.nom}`.trim(),
+                              lang
+                            );
+                          }}
+                          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs hover:bg-current/10 transition"
+                        >
+                          <Download className="w-3.5 h-3.5 opacity-75" />
+                          <span>{t.exportChat}</span>
+                        </button>
                         <div className="my-1 border-t border-current/10" />
                         <button
                           type="button"
@@ -727,15 +763,6 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
         </div>
 
         <div ref={profileMenuRef} className="relative p-3 border-t border-current/10 space-y-2">
-          {messages.length > 0 && activeView === "chat" && (
-            <button
-              onClick={exportMarkdown}
-              className="w-full py-1.5 px-3 rounded-xl border border-current/15 hover:bg-current/5 text-xs flex items-center justify-center gap-2 transition"
-            >
-              <Download className="w-3.5 h-3.5" /> {t.exportChat}
-            </button>
-          )}
-
           {profileMenuOpen && (
             <div
               className={`absolute bottom-full left-3 right-3 mb-2 rounded-2xl border shadow-xl p-1.5 z-40 ${
@@ -749,7 +776,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                 onClick={() => {
                   setProfileMenuOpen(false);
                   setLangSubmenuOpen(false);
-                  setShowSettings(true);
+                  openSettingsModal();
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs hover:bg-current/10 transition"
               >
@@ -1231,12 +1258,11 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
             </div>
             <div>
               <label className="block text-xs opacity-70 mb-1">{t.birthDate}</label>
-              <input
-                type="date"
+              <BirthDatePicker
                 value={profileDob}
-                onChange={(e) => setProfileDob(e.target.value)}
-                required
-                className={`w-full border rounded-xl px-3 py-2 text-sm ${inputBoxCls}`}
+                onChange={setProfileDob}
+                lang={profileLang}
+                className={inputBoxCls}
               />
             </div>
             <div>
@@ -1254,11 +1280,17 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                 </option>
               </select>
             </div>
+            {settingsError && (
+              <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg p-2.5">
+                {settingsError}
+              </p>
+            )}
             <button
               type="submit"
-              className="w-full py-2.5 rounded-xl bg-[#0B6E4F] hover:bg-emerald-700 text-white font-semibold"
+              disabled={settingsSaving}
+              className="w-full py-2.5 rounded-xl bg-[#0B6E4F] hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold"
             >
-              {t.save}
+              {settingsSaving ? t.saving : t.save}
             </button>
           </form>
         </div>

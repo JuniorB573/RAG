@@ -204,6 +204,21 @@ def test_fastapi_endpoints(tmp_path, monkeypatch):
         assert me.json()["user"]["prenom"] == "Gildas"
         assert me.json()["user"]["lang"] == "en"
 
+        # Simulate container DB reset while keeping same JWT token
+        monkeypatch.setattr(auth_mod, "DB_PATH", tmp_path / "fresh_after_deploy.db")
+        upd = client.put(
+            "/api/auth/profile",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "nom": "GNONHOSSOU",
+                "prenom": "Gildas",
+                "date_naissance": "2000-01-15",
+                "lang": "fr",
+            },
+        )
+        assert upd.status_code == 200
+        assert upd.json()["user"]["lang"] == "fr"
+
         art = client.get("/api/articles/CODE-DU-NUMERIQUE/550")
         assert art.status_code == 200
         assert "550" in art.json()["text"]
