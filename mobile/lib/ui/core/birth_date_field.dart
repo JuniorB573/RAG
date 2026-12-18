@@ -77,55 +77,61 @@ class BirthDateField extends StatelessWidget {
     final dayDrop = DropdownButtonFormField<String>(
       initialValue: day,
       isExpanded: true,
+      isDense: true,
+      iconSize: 18,
       decoration: InputDecoration(
         hintText: isEn ? 'Day' : 'Jour',
-        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
       ),
       items: [
         for (final d in days)
-          DropdownMenuItem(value: d, child: Text('${int.parse(d)}', style: const TextStyle(fontSize: 13))),
+          DropdownMenuItem(value: d, child: Text('${int.parse(d)}', style: const TextStyle(fontSize: 12.5))),
       ],
       onChanged: (v) {
         if (v != null) emit(d: v);
       },
-      validator: (v) => (v == null || v.isEmpty) ? (isEn ? 'Req.' : 'Req.') : null,
+      validator: (v) => (v == null || v.isEmpty) ? 'Req.' : null,
     );
 
     final monthDrop = DropdownButtonFormField<String>(
       initialValue: month,
       isExpanded: true,
+      isDense: true,
+      iconSize: 18,
       decoration: InputDecoration(
         hintText: isEn ? 'Month' : 'Mois',
-        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
       ),
       items: [
         for (var i = 0; i < months.length; i++)
           DropdownMenuItem(
             value: (i + 1).toString().padLeft(2, '0'),
-            child: Text(months[i], overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
+            child: Text(months[i], overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
           ),
       ],
       onChanged: (v) {
         if (v != null) emit(m: v);
       },
-      validator: (v) => (v == null || v.isEmpty) ? (isEn ? 'Req.' : 'Req.') : null,
+      validator: (v) => (v == null || v.isEmpty) ? 'Req.' : null,
     );
 
     final yearDrop = DropdownButtonFormField<String>(
       initialValue: years.contains(year) ? year : null,
       isExpanded: true,
+      isDense: true,
+      iconSize: 18,
       decoration: InputDecoration(
         hintText: isEn ? 'Year' : 'Année',
-        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
       ),
       items: [
         for (final y in years)
-          DropdownMenuItem(value: y, child: Text(y, style: const TextStyle(fontSize: 13))),
+          DropdownMenuItem(value: y, child: Text(y, style: const TextStyle(fontSize: 12.5))),
       ],
       onChanged: (v) {
         if (v != null) emit(y: v);
       },
-      validator: (v) => (v == null || v.isEmpty) ? (isEn ? 'Req.' : 'Req.') : null,
+      validator: (v) => (v == null || v.isEmpty) ? 'Req.' : null,
     );
 
     return Column(

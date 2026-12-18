@@ -249,11 +249,14 @@ class _ChatScreenState extends State<ChatScreen> {
         builder: (ctx, setDialogState) {
           final t = AppStrings.of(selectedLang);
           return AlertDialog(
+            insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
             title: Text(t.myProfile),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
+            content: SizedBox(
+              width: double.maxFinite,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
                   TextField(controller: nomCtrl, decoration: InputDecoration(labelText: t.lastName)),
                   const SizedBox(height: 10),
                   TextField(controller: prenomCtrl, decoration: InputDecoration(labelText: t.firstName)),
@@ -281,6 +284,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     Text(dialogError!, style: const TextStyle(color: Colors.redAccent, fontSize: 12)),
                   ],
                 ],
+              ),
               ),
             ),
             actions: [
@@ -930,15 +934,16 @@ class _ChatScreenState extends State<ChatScreen> {
                           const SizedBox(height: 6),
                           DropdownButtonFormField<String>(
                             initialValue: vm.lawFilter ?? '',
+                            isExpanded: true,
                             isDense: true,
                             decoration: const InputDecoration(
                               contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                             ),
                             items: [
-                              DropdownMenuItem(value: '', child: Text(t.allLaws, style: const TextStyle(fontSize: 12))),
-                              DropdownMenuItem(value: 'CODE-DU-NUMERIQUE', child: Text(t.law2017, style: const TextStyle(fontSize: 12))),
-                              DropdownMenuItem(value: 'LOI-2020-35-CODE-NUMERIQUE', child: Text(t.law2020, style: const TextStyle(fontSize: 12))),
-                              DropdownMenuItem(value: 'le-nouveau-code-penal-2018', child: Text(t.law2018, style: const TextStyle(fontSize: 12))),
+                              DropdownMenuItem(value: '', child: Text(t.allLaws, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))),
+                              DropdownMenuItem(value: 'CODE-DU-NUMERIQUE', child: Text(t.law2017, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))),
+                              DropdownMenuItem(value: 'LOI-2020-35-CODE-NUMERIQUE', child: Text(t.law2020, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))),
+                              DropdownMenuItem(value: 'le-nouveau-code-penal-2018', child: Text(t.law2018, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))),
                             ],
                             onChanged: vm.setLawFilter,
                           ),

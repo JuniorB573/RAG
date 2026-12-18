@@ -581,11 +581,17 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
       : threads.find((tItem) => tItem.id === activeThreadId)?.title || t.newChat;
 
   return (
-    <div className={`h-screen flex overflow-hidden transition-colors ${pageCls}`}>
+    <div className={`h-dvh w-full max-w-full flex overflow-hidden transition-colors ${pageCls}`}>
+      {sidebarOpen && (
+        <div
+          onClick={() => setSidebarOpen(false)}
+          className="fixed inset-0 z-20 bg-black/50 md:hidden"
+        />
+      )}
       <aside
         className={`${sidebarOpen ? "translate-x-0" : "-translate-x-full"} ${
           sidebarCollapsed ? "md:w-0 md:overflow-hidden md:border-r-0" : "md:w-68"
-        } md:translate-x-0 fixed md:static inset-y-0 left-0 z-30 w-72 border-r flex flex-col transition-all duration-200 ${sideCls}`}
+        } md:translate-x-0 fixed md:static inset-y-0 left-0 z-30 w-[82vw] max-w-72 border-r flex flex-col transition-all duration-200 ${sideCls}`}
       >
         <div className="p-3.5 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -978,11 +984,11 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                       placeholder={t.inputPlaceholderWelcome}
                       className="w-full bg-transparent px-2 py-1 text-sm sm:text-base resize-none focus:outline-none"
                     />
-                    <div className="flex items-center justify-between gap-2 pt-1">
+                    <div className="flex items-center justify-between gap-2 pt-1 min-w-0">
                       <select
                         value={lawFilter}
                         onChange={(e) => setLawFilter(e.target.value)}
-                        className="text-xs bg-transparent border border-current/15 rounded-xl px-2.5 py-1.5 opacity-80 focus:outline-none"
+                        className="min-w-0 flex-1 max-w-[68%] truncate text-xs bg-transparent border border-current/15 rounded-xl px-2.5 py-1.5 opacity-80 focus:outline-none"
                       >
                         <option value="" className="text-black">
                           {t.allLaws}
@@ -994,7 +1000,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                         ))}
                       </select>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           onClick={toggleDictation}
@@ -1027,7 +1033,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                       <button
                         key={q}
                         onClick={() => sendQuestion(q)}
-                        className={`px-3.5 py-2 rounded-full border text-xs hover:border-[#0B6E4F] transition ${cardCls}`}
+                        className={`max-w-full text-left sm:text-center px-3.5 py-2 rounded-2xl sm:rounded-full border text-xs hover:border-[#0B6E4F] transition ${cardCls}`}
                       >
                         {q}
                       </button>
@@ -1037,19 +1043,19 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
               </div>
             ) : (
               <>
-                <div className="flex-1 overflow-y-auto px-4 py-6">
+                <div className="flex-1 overflow-y-auto overflow-x-hidden px-3 sm:px-4 py-5 sm:py-6">
                   <div className="max-w-3xl mx-auto space-y-6">
                     {messages.map((m) => (
                       <div key={m.id} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
                         {m.role === "user" ? (
-                          <div className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm whitespace-pre-wrap ${cardCls}`}>
+                          <div className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm whitespace-pre-wrap break-words ${cardCls}`}>
                             {m.content}
                           </div>
                         ) : (
-                          <div className="w-full flex gap-3.5 items-start">
+                          <div className="w-full min-w-0 flex gap-2.5 sm:gap-3.5 items-start">
                             <BrandLogo className="w-7 h-7 rounded-lg shrink-0 mt-0.5 shadow-xs" />
                             <div className="min-w-0 flex-1 space-y-3">
-                              <div className={`prose prose-sm sm:prose-base max-w-none leading-relaxed ${darkMode ? "prose-invert" : ""}`}>
+                              <div className={`prose prose-sm sm:prose-base max-w-none leading-relaxed break-words [&_pre]:overflow-x-auto [&_table]:block [&_table]:overflow-x-auto ${darkMode ? "prose-invert" : ""}`}>
                                 <ReactMarkdown remarkPlugins={[remarkGfm]}>
                                   {m.content || (loading ? "…" : "")}
                                 </ReactMarkdown>
@@ -1140,7 +1146,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                   </div>
                 </div>
 
-                <footer className="px-4 pb-4 pt-2">
+                <footer className="px-3 sm:px-4 pb-3 sm:pb-4 pt-2">
                   <div className="max-w-3xl mx-auto space-y-2">
                     {voiceError && (
                       <p className="text-xs text-center text-amber-400">{voiceError}</p>
@@ -1150,7 +1156,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                         e.preventDefault();
                         sendQuestion();
                       }}
-                      className={`border rounded-2xl p-2 flex items-end gap-2 ${inputBoxCls}`}
+                      className={`border rounded-2xl p-1.5 sm:p-2 flex items-center gap-1.5 sm:gap-2 min-w-0 ${inputBoxCls}`}
                     >
                       <input
                         type="text"
@@ -1158,7 +1164,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                         onChange={(e) => setInput(e.target.value)}
                         placeholder={t.inputPlaceholderChat}
                         disabled={loading}
-                        className="flex-1 bg-transparent px-3 py-2 text-sm focus:outline-none"
+                        className="min-w-0 flex-1 bg-transparent px-2.5 sm:px-3 py-2 text-sm focus:outline-none"
                       />
                       <select
                         value={lawFilter}

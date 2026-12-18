@@ -105,10 +105,12 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
         },
       });
       googleBtnRef.current.innerHTML = "";
+      const availWidth = googleBtnRef.current.parentElement?.clientWidth || 300;
+      const btnWidth = Math.min(340, Math.max(220, availWidth));
       window.google.accounts.id.renderButton(googleBtnRef.current, {
         theme: "outline",
         size: "large",
-        width: 340,
+        width: btnWidth,
         text: "continue_with",
         locale: lang,
       });
@@ -172,8 +174,8 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
   };
 
   return (
-    <div className="min-h-screen bg-[#1A1A18] text-[#ECECEC] flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-[#232321] border border-[#343430] rounded-3xl shadow-2xl p-6 sm:p-8">
+    <div className="min-h-dvh w-full overflow-x-hidden bg-[#1A1A18] text-[#ECECEC] flex items-center justify-center p-3 sm:p-4">
+      <div className="w-full max-w-md bg-[#232321] border border-[#343430] rounded-3xl shadow-2xl p-5 sm:p-8">
         <div className="flex items-center justify-between mb-5">
           <div className="flex items-center gap-3">
             <BrandLogo className="w-11 h-11 rounded-xl shadow" />
@@ -401,8 +403,8 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
                   <span className="text-xs text-[#7D7B73]">{t.or}</span>
                   <div className="h-px flex-1 bg-[#343430]" />
                 </div>
-                <div className="flex justify-center">
-                  <div ref={googleBtnRef} />
+                <div className="flex justify-center w-full max-w-full overflow-hidden">
+                  <div ref={googleBtnRef} className="max-w-full" />
                 </div>
               </>
             )}

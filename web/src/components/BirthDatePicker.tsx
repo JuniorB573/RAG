@@ -98,7 +98,7 @@ export default function BirthDatePicker({
     }
   };
 
-  const selectCls = `w-full border rounded-xl px-2.5 py-2.5 text-sm focus:outline-none focus:border-[#0B6E4F] ${className}`;
+  const selectCls = `w-full min-w-0 border rounded-xl px-2 py-2.5 text-xs sm:text-sm focus:outline-none focus:border-[#0B6E4F] ${className}`;
 
   const daySelect = (
     <select
@@ -161,7 +161,11 @@ export default function BirthDatePicker({
   );
 
   return (
-    <div className="grid grid-cols-3 gap-2">
+    <div
+      className={`grid gap-1.5 sm:gap-2 ${
+        lang === "en" ? "grid-cols-[1.35fr_0.95fr_1.1fr]" : "grid-cols-[0.95fr_1.35fr_1.1fr]"
+      }`}
+    >
       {lang === "en" ? (
         <>
           {monthSelect}
