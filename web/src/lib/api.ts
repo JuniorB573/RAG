@@ -8,29 +8,16 @@ import {
 import { runClientOfflineSearch } from "./offlineSearch";
 import { HealthResponse, ProviderMode, SourceItem, UserProfile } from "./types";
 
-const API_URL_KEY = "lexbenin_api_url";
-
 export function getApiUrl(): string {
-  if (typeof window !== "undefined") {
-    const custom = localStorage.getItem(API_URL_KEY);
-    if (custom) return custom.replace(/\/+$/, "");
-  }
-  return (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/+$/, "");
-}
-
-export function setCustomApiUrl(url: string) {
-  if (typeof window === "undefined") return;
-  if (!url.trim()) {
-    localStorage.removeItem(API_URL_KEY);
-  } else {
-    localStorage.setItem(API_URL_KEY, url.trim().replace(/\/+$/, ""));
-  }
+  return (
+    process.env.NEXT_PUBLIC_API_URL || "https://codenum-bj-api-production.up.railway.app"
+  ).replace(/\/+$/, "");
 }
 
 export async function fetchHealth(): Promise<HealthResponse | null> {
   try {
     const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 2200);
+    const t = setTimeout(() => ctrl.abort(), 8000);
     const resp = await fetch(`${getApiUrl()}/api/health`, { signal: ctrl.signal });
     clearTimeout(t);
     if (!resp.ok) return null;

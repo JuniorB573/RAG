@@ -8,6 +8,12 @@ class ChatViewModel extends ChangeNotifier {
 
   final ChatRepository _repository;
 
+  List<ConversationThread> _threads = [];
+  List<ConversationThread> get threads => _threads;
+
+  String? _activeThreadId;
+  String? get activeThreadId => _activeThreadId;
+
   List<ChatMessage> _messages = [];
   List<ChatMessage> get messages => _messages;
 
@@ -17,9 +23,6 @@ class ChatViewModel extends ChangeNotifier {
   String? _statusMessage;
   String? get statusMessage => _statusMessage;
 
-  ProviderMode _mode = ProviderMode.auto;
-  ProviderMode get mode => _mode;
-
   String? _lawFilter;
   String? get lawFilter => _lawFilter;
 
@@ -28,14 +31,9 @@ class ChatViewModel extends ChangeNotifier {
   Future<void> initForUser(String userId) async {
     _userId = userId;
     await _repository.warmupOffline();
-    _messages = await _repository.loadHistory(userId);
-    notifyListeners();
-  }
-
-  int get offlineChunkCount => _repository.offlineChunkCount;
-
-  void setMode(ProviderMode next) {
-    _mode = next;
+    _threads = await _repository.loadThreads(userId);
+    _activeThreadId = null;
+    _messages = [];
     notifyListeners();
   }
 
@@ -44,17 +42,65 @@ class ChatViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> clearChat() async {
+  void startNewChat() {
+    _activeThreadId = null;
     _messages = [];
+    notifyListeners();
+  }
+
+  void openThread(ConversationThread thread) {
+    _activeThreadId = thread.id;
+    _messages = List<ChatMessage>.from(thread.messages);
+    notifyListeners();
+  }
+
+  Future<void> deleteThread(String id) async {
+    _threads = _threads.where((t) => t.id != id).toList();
+    if (_activeThreadId == id) {
+      _activeThreadId = null;
+      _messages = [];
+    }
     if (_userId.isNotEmpty) {
-      await _repository.saveHistory(_userId, _messages);
+      await _repository.saveThreads(_userId, _threads);
     }
     notifyListeners();
+  }
+
+  Future<void> _syncActiveThread(String firstQuestion) async {
+    final tid = _activeThreadId;
+    if (tid == null) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final idx = _threads.indexWhere((t) => t.id == tid);
+    if (idx >= 0) {
+      _threads[idx] = _threads[idx].copyWith(
+        updatedAt: now,
+        messages: List<ChatMessage>.from(_messages),
+      );
+    } else {
+      final cleanTitle = firstQuestion.length > 46
+          ? '${firstQuestion.substring(0, 45)}…'
+          : firstQuestion;
+      _threads = [
+        ConversationThread(
+          id: tid,
+          title: cleanTitle,
+          updatedAt: now,
+          messages: List<ChatMessage>.from(_messages),
+        ),
+        ..._threads,
+      ];
+    }
+    _threads.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    if (_userId.isNotEmpty) {
+      await _repository.saveThreads(_userId, _threads);
+    }
   }
 
   Future<void> sendQuestion(String rawQuestion) async {
     final q = rawQuestion.trim();
     if (q.isEmpty || _loading) return;
+
+    _activeThreadId ??= 'conv-${DateTime.now().millisecondsSinceEpoch}';
 
     final userMsg = ChatMessage(
       id: 'u-${DateTime.now().millisecondsSinceEpoch}',
@@ -67,7 +113,7 @@ class ChatViewModel extends ChangeNotifier {
     final historySnapshot = List<ChatMessage>.from(_messages);
     _messages = [..._messages, userMsg, placeholder];
     _loading = true;
-    _statusMessage = 'Recherche en cours…';
+    _statusMessage = 'Analyse des textes…';
     notifyListeners();
 
     var acc = '';
@@ -75,12 +121,12 @@ class ChatViewModel extends ChangeNotifier {
 
     await for (final ev in _repository.ask(
       question: q,
-      mode: _mode,
+      mode: ProviderMode.auto,
       lawFilter: _lawFilter,
       history: historySnapshot,
     )) {
       if (ev.type == 'status') {
-        _statusMessage = ev.statusMessage;
+        _statusMessage = 'Rédaction de la réponse…';
         notifyListeners();
       } else if (ev.type == 'sources') {
         sourcesBuf = ev.sources ?? [];
@@ -95,25 +141,20 @@ class ChatViewModel extends ChangeNotifier {
           (m) => m.copyWith(
             content: p.answer.isNotEmpty ? p.answer : acc,
             sources: p.sources.isNotEmpty ? p.sources : sourcesBuf,
-            provider: p.provider,
-            model: p.model,
-            latencyS: p.latencyS,
             refused: p.refused,
           ),
         );
       } else if (ev.type == 'error') {
         _updateAssistant(
           assistantId,
-          (m) => m.copyWith(content: '⚠️ ${ev.statusMessage ?? "Erreur"}'),
+          (m) => m.copyWith(content: ev.statusMessage ?? 'Une erreur est survenue.'),
         );
       }
     }
 
     _loading = false;
     _statusMessage = null;
-    if (_userId.isNotEmpty) {
-      await _repository.saveHistory(_userId, _messages);
-    }
+    await _syncActiveThread(q);
     notifyListeners();
   }
 
@@ -126,4 +167,7 @@ class ChatViewModel extends ChangeNotifier {
 
   Future<SourceItem?> getFullArticle(String loi, String article) =>
       _repository.getFullArticle(loi, article);
+
+  Future<List<SourceItem>> getArticlesForLaw(String loi) =>
+      _repository.getArticlesForLaw(loi);
 }

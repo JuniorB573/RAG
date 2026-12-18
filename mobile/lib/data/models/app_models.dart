@@ -192,3 +192,48 @@ class ChatResponsePayload {
   final String? model;
   final double latencyS;
 }
+
+class ConversationThread {
+  const ConversationThread({
+    required this.id,
+    required this.title,
+    required this.updatedAt,
+    required this.messages,
+  });
+
+  final String id;
+  final String title;
+  final int updatedAt;
+  final List<ChatMessage> messages;
+
+  ConversationThread copyWith({
+    String? title,
+    int? updatedAt,
+    List<ChatMessage>? messages,
+  }) =>
+      ConversationThread(
+        id: id,
+        title: title ?? this.title,
+        updatedAt: updatedAt ?? this.updatedAt,
+        messages: messages ?? this.messages,
+      );
+
+  factory ConversationThread.fromJson(Map<String, dynamic> json) =>
+      ConversationThread(
+        id: (json['id'] ?? '').toString(),
+        title: (json['title'] ?? 'Discussion').toString(),
+        updatedAt: (json['updatedAt'] is num)
+            ? (json['updatedAt'] as num).toInt()
+            : 0,
+        messages: (json['messages'] as List<dynamic>? ?? [])
+            .map((e) => ChatMessage.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'updatedAt': updatedAt,
+        'messages': messages.map((m) => m.toJson()).toList(),
+      };
+}

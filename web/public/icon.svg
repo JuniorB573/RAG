@@ -1,4 +1,28 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#0B6E4F"/>
-  <path d="M32 14v36M20 22h24M14 36l6-14 6 14a6 6 0 0 1-12 0zm24 0l6-14 6 14a6 6 0 0 1-12 0zM22 50h20" stroke="#F4C95D" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
+  <defs>
+    <linearGradient id="blueGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#0B5ED7"/>
+    </linearGradient>
+    <linearGradient id="greenGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="52" fill="#FFFFFF"/>
+  <!-- 4 flammes entrelacées bleu & vert autour du centre -->
+  <path d="M128 54 C156 54, 184 74, 198 106 C174 96, 152 100, 140 116 C142 94, 134 72, 128 54 Z" fill="url(#greenGrad)"/>
+  <path d="M202 128 C202 156, 182 184, 150 198 C160 174, 156 152, 140 140 C162 142, 184 134, 202 128 Z" fill="url(#blueGrad)"/>
+  <path d="M128 202 C100 202, 72 182, 58 150 C82 160, 104 156, 116 140 C114 162, 122 184, 128 202 Z" fill="url(#greenGrad)"/>
+  <path d="M54 128 C54 100, 74 72, 106 58 C96 82, 100 104, 116 116 C94 114, 72 122, 54 128 Z" fill="url(#blueGrad)"/>
+
+  <!-- Anneau central et lettre C -->
+  <circle cx="128" cy="128" r="32" fill="#FFFFFF" stroke="#0284C7" stroke-width="5"/>
+  <text x="128" y="139" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="34" font-weight="800" fill="#0B5ED7">C</text>
+
+  <!-- Lettres cardinales G, A, D, O -->
+  <text x="128" y="42" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="24" font-weight="800" fill="#047857">G</text>
+  <text x="220" y="136" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="24" font-weight="800" fill="#0B5ED7">A</text>
+  <text x="128" y="232" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="24" font-weight="800" fill="#047857">D</text>
+  <text x="36" y="136" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="24" font-weight="800" fill="#0B5ED7">O</text>
 </svg>

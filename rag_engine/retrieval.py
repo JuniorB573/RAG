@@ -172,8 +172,36 @@ class CharNgramIndex:
         return self.mat @ qv
 
 
+def _container_ram_gb() -> float | None:
+    """Détecte la limite RAM du conteneur Linux (cgroup v2 / v1) ou None si non borné."""
+    for p in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            raw = Path(p).read_text(encoding="utf-8").strip()
+            if raw.isdigit():
+                val = int(raw)
+                if val < 1 << 50:
+                    return val / (1024 ** 3)
+        except Exception:
+            pass
+    return None
+
+
+def _allow_heavy_models() -> bool:
+    profile = str(CONFIG.get("RETRIEVAL_PROFILE", "auto")).lower()
+    if profile == "light":
+        return False
+    if profile == "full":
+        return True
+    ram_gb = _container_ram_gb()
+    if ram_gb is not None and ram_gb < 3.0:
+        return False
+    return True
+
+
 def get_embedder(offline: bool = False):
-    """Charge BAAI/bge-m3 avec gestion hors ligne ; retourne None si indisponible hors ligne."""
+    """Charge BAAI/bge-m3 avec gestion hors ligne et protection mémoire ; retourne None si indisponible."""
+    if not _allow_heavy_models():
+        return None
     name = CONFIG["EMBEDDING_MODEL"]
     key = (name, bool(offline))
     if key in _EMB_CACHE:
@@ -193,12 +221,15 @@ def get_embedder(offline: bool = False):
         _EMB_CACHE[key] = model
         return model
     except Exception:
-        _UNAVAILABLE_MODELS.add(key)
+        if offline:
+            _UNAVAILABLE_MODELS.add(key)
         return None
 
 
 def get_cross_encoder(name: str | None = None, offline: bool = False):
-    """Charge le CrossEncoder de re-ranking ; retourne None si indisponible hors ligne."""
+    """Charge le CrossEncoder de re-ranking avec protection mémoire ; retourne None si indisponible."""
+    if not _allow_heavy_models():
+        return None
     name = name or CONFIG["CROSS_ENCODER_MODEL"]
     key = (name, bool(offline))
     if key in _CE_CACHE:
@@ -218,7 +249,8 @@ def get_cross_encoder(name: str | None = None, offline: bool = False):
         _CE_CACHE[key] = ce
         return ce
     except Exception:
-        _UNAVAILABLE_MODELS.add(key)
+        if offline:
+            _UNAVAILABLE_MODELS.add(key)
         return None
 
 

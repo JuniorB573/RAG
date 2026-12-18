@@ -4,44 +4,37 @@ import React, { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
-  Scale,
   Send,
-  Wifi,
-  WifiOff,
   LogOut,
   Plus,
   Download,
   BookOpen,
-  ShieldCheck,
-  AlertTriangle,
   ChevronDown,
   ChevronUp,
-  Sparkles,
   User,
   Settings,
   X,
   Menu,
   Sun,
   Moon,
+  MessageSquare,
+  Trash2,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from "lucide-react";
-import {
-  fetchFullArticle,
-  fetchHealth,
-  getApiUrl,
-  setCustomApiUrl,
-  streamChat,
-  updateProfile,
-} from "@/lib/api";
+import { fetchFullArticle, fetchHealth, streamChat, updateProfile } from "@/lib/api";
+import { ConversationThread } from "@/lib/conversations";
+import { LAW_CATALOG, LawArticle, LawMetaInfo, loadAllLawArticles } from "@/lib/laws";
 import { saveSession, StoredSession } from "@/lib/offlineAuth";
-import { ChatMessage, HealthResponse, ProviderMode, SourceItem } from "@/lib/types";
+import { ChatMessage, SourceItem } from "@/lib/types";
+import BrandLogo from "./BrandLogo";
+import LawLibraryView from "./LawLibraryView";
 
 const SUGGESTED_QUESTIONS = [
-  "Quelqu'un a publié ma photo sur Facebook sans mon accord. Que dit la loi ?",
-  "Quelle est la sanction du harcèlement par message électronique ou WhatsApp ?",
-  "Est-ce puni de pirater le compte email de quelqu'un ?",
-  "Que dit la loi sur l'usurpation d'identité en ligne ?",
-  "Comment demander l'accès ou la suppression de mes données personnelles ?",
-  "Quelle est la valeur juridique d'une signature électronique au Bénin ?",
+  "Ma photo a été publiée sur Facebook sans mon accord",
+  "Sanction du harcèlement par message électronique",
+  "Piratage d'un compte email ou système informatique",
+  "Que change la loi n° 2020-35 pour l'APDP et l'ARCEP ?",
 ];
 
 interface ChatAppProps {
@@ -50,24 +43,31 @@ interface ChatAppProps {
 }
 
 export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
-  const storageKey = `codenumbj_chat_${session.user.id}`;
+  const threadsKey = `codenumbj_threads_${session.user.id}`;
+  const [threads, setThreads] = useState<ConversationThread[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [activeView, setActiveView] = useState<"chat" | "library">("chat");
+
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const [darkMode, setDarkMode] = useState(true);
-  const [providerMode, setProviderMode] = useState<ProviderMode>("auto");
   const [lawFilter, setLawFilter] = useState<string>("");
-  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [isOnline, setIsOnline] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const [expandedSources, setExpandedSources] = useState<Record<string, boolean>>({});
   const [articleModal, setArticleModal] = useState<{ loi: string; article: string; ctx: string; text: string } | null>(
     null
   );
+
+  const [articlesByLaw, setArticlesByLaw] = useState<Record<string, LawArticle[]>>({});
+  const [lawsLoading, setLawsLoading] = useState(false);
+
   const [showSettings, setShowSettings] = useState(false);
-  const [apiUrlInput, setApiUrlInput] = useState("");
   const [profileNom, setProfileNom] = useState(session.user.nom);
   const [profilePrenom, setProfilePrenom] = useState(session.user.prenom);
   const [profileDob, setProfileDob] = useState(session.user.date_naissance);
@@ -77,72 +77,152 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   useEffect(() => {
     const savedTheme = localStorage.getItem("codenumbj_theme");
     if (savedTheme === "light") setDarkMode(false);
-    setApiUrlInput(getApiUrl());
     try {
-      const saved = localStorage.getItem(storageKey);
-      if (saved) setMessages(JSON.parse(saved));
+      const raw = localStorage.getItem(threadsKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as ConversationThread[];
+        setThreads(parsed);
+      }
     } catch {}
-  }, [storageKey]);
+  }, [threadsKey]);
 
   useEffect(() => {
     localStorage.setItem("codenumbj_theme", darkMode ? "dark" : "light");
   }, [darkMode]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(messages.slice(-40)));
-    } catch {}
-  }, [messages, storageKey]);
-
-  useEffect(() => {
-    const refresh = async () => setHealth(await fetchHealth());
-    refresh();
-    const id = setInterval(refresh, 20000);
-    window.addEventListener("online", refresh);
-    window.addEventListener("offline", refresh);
+    const checkOnline = async () => {
+      const navOn = typeof navigator !== "undefined" ? navigator.onLine : true;
+      const h = await fetchHealth();
+      setIsOnline(Boolean(h) || navOn);
+    };
+    checkOnline();
+    const id = setInterval(checkOnline, 25000);
+    window.addEventListener("online", checkOnline);
+    window.addEventListener("offline", checkOnline);
     return () => {
       clearInterval(id);
-      window.removeEventListener("online", refresh);
-      window.removeEventListener("offline", refresh);
+      window.removeEventListener("online", checkOnline);
+      window.removeEventListener("offline", checkOnline);
     };
   }, []);
+
+  useEffect(() => {
+    if (activeView === "library" && Object.keys(articlesByLaw).length === 0) {
+      setLawsLoading(true);
+      loadAllLawArticles()
+        .then((res) => setArticlesByLaw(res))
+        .catch(() => {})
+        .finally(() => setLawsLoading(false));
+    }
+  }, [activeView, articlesByLaw]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, statusMsg]);
 
+  const persistThreads = (nextThreads: ConversationThread[]) => {
+    setThreads(nextThreads);
+    try {
+      localStorage.setItem(threadsKey, JSON.stringify(nextThreads.slice(0, 30)));
+    } catch {}
+  };
+
+  const syncMessagesToThread = (threadId: string, msgs: ChatMessage[], firstQuestion?: string) => {
+    setThreads((prev) => {
+      const exists = prev.find((t) => t.id === threadId);
+      const compactMsgs = msgs.map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        sources: m.sources,
+        refused: m.refused,
+      }));
+      let updated: ConversationThread[];
+      if (exists) {
+        updated = prev.map((t) =>
+          t.id === threadId ? { ...t, updatedAt: Date.now(), messages: compactMsgs } : t
+        );
+      } else {
+        const title = (firstQuestion || "Nouvelle discussion").slice(0, 48);
+        updated = [{ id: threadId, title, updatedAt: Date.now(), messages: compactMsgs }, ...prev];
+      }
+      updated.sort((a, b) => b.updatedAt - a.updatedAt);
+      try {
+        localStorage.setItem(threadsKey, JSON.stringify(updated.slice(0, 30)));
+      } catch {}
+      return updated;
+    });
+  };
+
+  const startNewChat = () => {
+    setActiveView("chat");
+    setActiveThreadId(null);
+    setMessages([]);
+    setSidebarOpen(false);
+  };
+
+  const openThread = (thread: ConversationThread) => {
+    setActiveView("chat");
+    setActiveThreadId(thread.id);
+    setMessages(
+      thread.messages.map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        sources: m.sources,
+        refused: m.refused,
+      }))
+    );
+    setSidebarOpen(false);
+  };
+
+  const deleteThread = (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    const next = threads.filter((t) => t.id !== id);
+    persistThreads(next);
+    if (activeThreadId === id) {
+      setActiveThreadId(null);
+      setMessages([]);
+    }
+  };
+
   const sendQuestion = async (rawQ?: string) => {
     const q = (rawQ ?? input).trim();
     if (!q || loading) return;
     if (!rawQ) setInput("");
+    setActiveView("chat");
+
+    const threadId = activeThreadId || `conv-${Date.now()}`;
+    if (!activeThreadId) setActiveThreadId(threadId);
 
     const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: "user", content: q };
     const assistantId = `a-${Date.now()}`;
     const placeholder: ChatMessage = { id: assistantId, role: "assistant", content: "" };
 
     const historyForApi = messages.slice(-8).map((m) => ({ role: m.role, content: m.content }));
-    setMessages((prev) => [...prev, userMsg, placeholder]);
+    const initialList = [...messages, userMsg, placeholder];
+    setMessages(initialList);
+    syncMessagesToThread(threadId, initialList, q);
     setLoading(true);
-    setStatusMsg("Initialisation…");
+    setStatusMsg("Analyse des textes juridiques…");
 
     let accText = "";
     let sourcesBuf: SourceItem[] = [];
-    let strategyBuf = "";
 
     await streamChat(
       {
         question: q,
-        provider_mode: providerMode,
+        provider_mode: "auto",
         law_filter: lawFilter || null,
         history: historyForApi,
       },
       {
-        onStatus: (m) => setStatusMsg(m),
-        onSources: (srcs, strat) => {
+        onStatus: () => setStatusMsg("Rédaction de l'explication…"),
+        onSources: (srcs) => {
           sourcesBuf = srcs;
-          strategyBuf = strat;
           setMessages((prev) =>
-            prev.map((m) => (m.id === assistantId ? { ...m, sources: srcs, retrieval_strategy: strat } : m))
+            prev.map((m) => (m.id === assistantId ? { ...m, sources: srcs } : m))
           );
         },
         onToken: (piece) => {
@@ -152,30 +232,31 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
           );
         },
         onDone: (payload) => {
-          setMessages((prev) =>
-            prev.map((m) =>
+          setMessages((prev) => {
+            const finalized = prev.map((m) =>
               m.id === assistantId
                 ? {
                     ...m,
                     content: payload.answer || accText,
                     sources: sourcesBuf,
-                    retrieval_strategy: strategyBuf,
-                    provider: payload.provider,
-                    model: payload.model,
-                    latency_s: payload.latency_s,
                     refused: payload.refused,
-                    citation_check: payload.citation_check,
                   }
                 : m
-            )
-          );
+            );
+            syncMessagesToThread(threadId, finalized, q);
+            return finalized;
+          });
           setStatusMsg(null);
           setLoading(false);
         },
         onError: (errMsg) => {
-          setMessages((prev) =>
-            prev.map((m) => (m.id === assistantId ? { ...m, content: `⚠️ ${errMsg}` } : m))
-          );
+          setMessages((prev) => {
+            const finalized = prev.map((m) =>
+              m.id === assistantId ? { ...m, content: errMsg } : m
+            );
+            syncMessagesToThread(threadId, finalized, q);
+            return finalized;
+          });
           setStatusMsg(null);
           setLoading(false);
         },
@@ -186,7 +267,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   const exportMarkdown = () => {
     const header = `# Conversation CodeNum BJ\nUtilisateur : ${session.user.prenom} ${session.user.nom}\nDate : ${new Date().toLocaleString("fr-FR")}\n\n---\n\n`;
     const body = messages
-      .map((m) => `### ${m.role === "user" ? "Question" : "Assistant"}\n${m.content}`)
+      .map((m) => `### ${m.role === "user" ? "Question" : "Réponse"}\n${m.content}`)
       .join("\n\n---\n\n");
     const blob = new Blob([header + body], { type: "text/markdown;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -198,170 +279,165 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   };
 
   const openArticle = async (src: SourceItem) => {
-    if (!src.article || !health) {
-      setArticleModal({
-        loi: src.loi,
-        article: src.article || "Extrait",
-        ctx: src.ctx || "",
-        text: src.text,
-      });
+    if (!src.article) {
+      setArticleModal({ loi: src.loi, article: "Extrait", ctx: src.ctx || "", text: src.text });
       return;
     }
     try {
       const full = await fetchFullArticle(src.loi, src.article);
       setArticleModal(full);
     } catch {
-      setArticleModal({
-        loi: src.loi,
-        article: src.article,
-        ctx: src.ctx || "",
-        text: src.text,
-      });
+      setArticleModal({ loi: src.loi, article: src.article, ctx: src.ctx || "", text: src.text });
     }
   };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    setCustomApiUrl(apiUrlInput);
     const updated = await updateProfile(session, {
       nom: profileNom,
       prenom: profilePrenom,
       date_naissance: profileDob,
     });
     onSessionUpdate(updated);
-    setHealth(await fetchHealth());
     setShowSettings(false);
   };
 
-  const geminiOk = Boolean(health?.runtime?.gemini?.available);
-  const ollamaOk = Boolean(health?.runtime?.ollama?.available);
-
-  const pageCls = darkMode ? "bg-[#07100D] text-slate-100" : "bg-[#F8FAFC] text-slate-900";
+  // Palette inspirée de Claude AI (chaude, sobre, élégante) + identité émeraude/bleu
+  const pageCls = darkMode ? "bg-[#21211E] text-[#ECECEC]" : "bg-[#FAF9F5] text-[#1F1E1B]";
   const sideCls = darkMode
-    ? "bg-[#0F1B17] border-[#1E352D]"
-    : "bg-white border-slate-200";
+    ? "bg-[#171715] border-[#2E2E2A]"
+    : "bg-[#F2F0E8] border-[#E4E1D6]";
   const cardCls = darkMode
-    ? "bg-[#0F1B17] border-[#1E352D] text-slate-100"
-    : "bg-white border-slate-200 text-slate-900 shadow-sm";
-  const inputCls = darkMode
-    ? "bg-[#07100D] border-[#1E352D] text-slate-100"
-    : "bg-slate-50 border-slate-300 text-slate-900";
+    ? "bg-[#2A2A26] border-[#383833] text-[#ECECEC]"
+    : "bg-white border-[#E4E1D6] text-[#1F1E1B] shadow-xs";
+  const inputBoxCls = darkMode
+    ? "bg-[#2B2B27] border-[#3D3D37] text-[#ECECEC]"
+    : "bg-white border-[#D9D6CA] text-[#1F1E1B] shadow-sm";
+
+  const activeThreadTitle =
+    activeView === "library"
+      ? "Bibliothèque des lois"
+      : threads.find((t) => t.id === activeThreadId)?.title || "Nouvelle discussion";
 
   return (
     <div className={`h-screen flex overflow-hidden transition-colors ${pageCls}`}>
+      {/* Sidebar style Claude */}
       <aside
-        className={`${
-          sidebarOpen ? "translate-x-0" : "-translate-x-full"
-        } md:translate-x-0 fixed md:static inset-y-0 left-0 z-30 w-72 border-r flex flex-col transition-transform ${sideCls}`}
+        className={`${sidebarOpen ? "translate-x-0" : "-translate-x-full"} ${
+          sidebarCollapsed ? "md:w-0 md:overflow-hidden md:border-r-0" : "md:w-68"
+        } md:translate-x-0 fixed md:static inset-y-0 left-0 z-30 w-72 border-r flex flex-col transition-all duration-200 ${sideCls}`}
       >
-        <div className={`p-4 border-b flex items-center justify-between ${darkMode ? "border-[#1E352D]" : "border-slate-200"}`}>
+        <div className="p-3.5 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-[#0B6E4F]/20 border border-[#F4C95D]/40 flex items-center justify-center text-[#F4C95D]">
-              <Scale className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="font-bold text-sm">CodeNum BJ</div>
-              <div className="text-[11px] text-slate-400">
-                {health ? `${health.chunks_count} extraits prêts` : "Mode PWA hors ligne"}
-              </div>
-            </div>
+            <BrandLogo className="w-8 h-8 rounded-lg shadow-xs" />
+            <span className="font-semibold text-sm tracking-tight">CodeNum BJ</span>
           </div>
-          <button onClick={() => setSidebarOpen(false)} className="md:hidden text-slate-400">
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => setSidebarCollapsed(true)}
+              title="Réduire le menu"
+              className="hidden md:inline-flex p-1.5 rounded-lg opacity-60 hover:opacity-100 hover:bg-current/10"
+            >
+              <PanelLeftClose className="w-4 h-4" />
+            </button>
+            <button onClick={() => setSidebarOpen(false)} className="md:hidden p-1.5 opacity-70">
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
-        <div className="p-4 space-y-4 flex-1 overflow-y-auto text-xs">
+        {/* Actions principales Claude-like */}
+        <div className="px-3 space-y-1">
           <button
-            onClick={() => {
-              setMessages([]);
-              setSidebarOpen(false);
-            }}
-            className="w-full py-2.5 px-3 rounded-xl bg-[#0B6E4F] hover:bg-emerald-700 text-white font-semibold flex items-center justify-center gap-2 transition"
+            onClick={startNewChat}
+            className={`w-full py-2 px-3 rounded-xl text-xs font-medium flex items-center gap-2.5 transition ${
+              activeView === "chat" && messages.length === 0
+                ? "bg-[#0B6E4F] text-white"
+                : "hover:bg-current/5"
+            }`}
           >
             <Plus className="w-4 h-4" /> Nouvelle discussion
           </button>
 
-          <div>
-            <label className="block text-slate-400 font-medium mb-1.5">Mode de fonctionnement</label>
-            <select
-              value={providerMode}
-              onChange={(e) => setProviderMode(e.target.value as ProviderMode)}
-              className={`w-full border rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-[#0B6E4F] ${inputCls}`}
-            >
-              <option value="auto">Auto (En ligne + Secours hors ligne)</option>
-              <option value="online">En ligne uniquement (Gemini)</option>
-              <option value="offline">100 % Hors ligne (Local / PWA)</option>
-            </select>
-          </div>
+          <button
+            onClick={() => {
+              setActiveView("library");
+              setSidebarOpen(false);
+            }}
+            className={`w-full py-2 px-3 rounded-xl text-xs font-medium flex items-center gap-2.5 transition ${
+              activeView === "library"
+                ? "bg-[#0B6E4F] text-white"
+                : "hover:bg-current/5"
+            }`}
+          >
+            <BookOpen className="w-4 h-4" /> Bibliothèque des lois
+          </button>
+        </div>
 
-          <div>
-            <label className="block text-slate-400 font-medium mb-1.5">Filtrer par texte de loi</label>
-            <select
-              value={lawFilter}
-              onChange={(e) => setLawFilter(e.target.value)}
-              className={`w-full border rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-[#0B6E4F] ${inputCls}`}
-            >
-              <option value="">Toutes les lois (Numérique + Pénal + 2020-35)</option>
-              <option value="CODE-DU-NUMERIQUE">Code du numérique (Loi 2017-20)</option>
-              <option value="LOI-2020-35-CODE-NUMERIQUE">Loi n° 2020-35 (Modification 2021)</option>
-              <option value="le-nouveau-code-penal-2018">Code pénal (Loi 2018-16)</option>
-            </select>
+        {/* Historique des conversations ("Récents" façon Claude) */}
+        <div className="mt-5 px-3 flex-1 overflow-y-auto">
+          <div className="px-2 mb-2 text-[11px] font-medium uppercase tracking-wider opacity-50">
+            Récents
           </div>
-
-          <div className={`border rounded-xl p-3 space-y-2 ${darkMode ? "bg-[#07100D]/70 border-[#1E352D]" : "bg-slate-50 border-slate-200"}`}>
-            <div className="font-semibold">État des moteurs</div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">Serveur FastAPI</span>
-              <span className={health ? "text-emerald-500 font-medium" : "text-amber-500 font-medium"}>
-                {health ? "Connecté" : "PWA Locale"}
-              </span>
+          {threads.length === 0 ? (
+            <p className="px-2 text-xs opacity-45">Aucune conversation enregistrée</p>
+          ) : (
+            <div className="space-y-0.5">
+              {threads.map((t) => {
+                const selected = activeView === "chat" && t.id === activeThreadId;
+                return (
+                  <div
+                    key={t.id}
+                    onClick={() => openThread(t)}
+                    role="button"
+                    tabIndex={0}
+                    className={`group flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs cursor-pointer transition ${
+                      selected ? "bg-current/10 font-medium" : "opacity-80 hover:bg-current/5 hover:opacity-100"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-50" />
+                      <span className="truncate">{t.title}</span>
+                    </div>
+                    <button
+                      onClick={(e) => deleteThread(e, t.id)}
+                      title="Supprimer"
+                      className="opacity-0 group-hover:opacity-70 hover:!opacity-100 p-1 rounded hover:text-rose-400"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">Gemini Cloud</span>
-              <span className={geminiOk ? "text-emerald-500" : "text-slate-400"}>
-                {geminiOk ? "Prêt" : "Indisponible"}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">Ollama Local</span>
-              <span className={ollamaOk ? "text-emerald-500" : "text-slate-400"}>
-                {ollamaOk ? health?.runtime?.ollama?.selected : "Non détecté"}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">Extractif Hors ligne</span>
-              <span className="text-emerald-500">Toujours prêt</span>
-            </div>
-          </div>
-
-          {messages.length > 0 && (
-            <button
-              onClick={exportMarkdown}
-              className={`w-full py-2 px-3 rounded-xl border flex items-center justify-center gap-2 transition ${
-                darkMode ? "border-[#1E352D] hover:bg-[#142620] text-slate-300" : "border-slate-300 hover:bg-slate-100 text-slate-700"
-              }`}
-            >
-              <Download className="w-4 h-4" /> Exporter (.md)
-            </button>
           )}
         </div>
 
-        <div className={`p-3 border-t space-y-2 ${darkMode ? "border-[#1E352D]" : "border-slate-200"}`}>
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-[#0B6E4F]/20 border border-[#F4C95D]/40 flex items-center justify-center text-[#F4C95D] shrink-0">
+        {/* Export + Profil utilisateur */}
+        <div className="p-3 border-t border-current/10 space-y-2">
+          {messages.length > 0 && activeView === "chat" && (
+            <button
+              onClick={exportMarkdown}
+              className="w-full py-1.5 px-3 rounded-xl border border-current/15 hover:bg-current/5 text-xs flex items-center justify-center gap-2 transition"
+            >
+              <Download className="w-3.5 h-3.5" /> Exporter la discussion
+            </button>
+          )}
+
+          <div className="flex items-center gap-2.5 pt-1">
+            <div className="w-8 h-8 rounded-full bg-[#0B6E4F]/20 border border-[#0B6E4F]/40 flex items-center justify-center text-[#10B981] shrink-0">
               <User className="w-4 h-4" />
             </div>
             <div className="min-w-0 flex-1">
               <div className="text-xs font-semibold truncate">
                 {session.user.prenom} {session.user.nom}
               </div>
-              <div className="text-[11px] text-slate-400 truncate">{session.user.email}</div>
+              <div className="text-[11px] opacity-55 truncate">{session.user.email}</div>
             </div>
             <button
               onClick={() => setShowSettings(true)}
-              title="Paramètres & Profil"
-              className="p-1.5 rounded-lg hover:bg-emerald-500/10 text-slate-400"
+              title="Mon profil"
+              className="p-1.5 rounded-lg opacity-65 hover:opacity-100 hover:bg-current/10"
             >
               <Settings className="w-4 h-4" />
             </button>
@@ -370,8 +446,8 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                 saveSession(null);
                 onSessionUpdate(null);
               }}
-              title="Déconnexion"
-              className="p-1.5 rounded-lg hover:bg-rose-500/10 text-rose-500"
+              title="Se déconnecter"
+              className="p-1.5 rounded-lg text-rose-400 opacity-80 hover:opacity-100 hover:bg-rose-500/10"
             >
               <LogOut className="w-4 h-4" />
             </button>
@@ -379,215 +455,273 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
         </div>
       </aside>
 
+      {/* Main workspace */}
       <main className="flex-1 flex flex-col min-w-0">
-        <header className={`h-14 border-b px-4 flex items-center justify-between backdrop-blur ${darkMode ? "border-[#1E352D] bg-[#07100D]/80" : "border-slate-200 bg-white/80"}`}>
-          <div className="flex items-center gap-3">
-            <button onClick={() => setSidebarOpen(true)} className="md:hidden">
+        <header className="h-13 border-b border-current/10 px-4 flex items-center justify-between">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button onClick={() => setSidebarOpen(true)} className="md:hidden p-1.5">
               <Menu className="w-5 h-5" />
             </button>
-            <span className="text-sm font-semibold">CodeNum BJ — Droit du Numérique (Bénin)</span>
+            {sidebarCollapsed && (
+              <button
+                onClick={() => setSidebarCollapsed(false)}
+                title="Ouvrir le menu"
+                className="hidden md:inline-flex p-1.5 rounded-lg opacity-70 hover:opacity-100 hover:bg-current/10"
+              >
+                <PanelLeftOpen className="w-4 h-4" />
+              </button>
+            )}
+            <span className="text-sm font-medium truncate">{activeThreadTitle}</span>
           </div>
-          <div className="flex items-center gap-2">
+
+          <div className="flex items-center gap-2 shrink-0">
             <button
               onClick={() => setDarkMode(!darkMode)}
-              title={darkMode ? "Passer en mode clair" : "Passer en mode sombre"}
-              className={`p-2 rounded-xl border ${darkMode ? "border-[#1E352D] text-[#F4C95D] hover:bg-[#0F1B17]" : "border-slate-200 text-amber-600 hover:bg-slate-100"}`}
+              title={darkMode ? "Mode clair" : "Mode sombre"}
+              className="p-2 rounded-xl border border-current/15 opacity-75 hover:opacity-100 transition"
             >
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
+            {/* Pastille passive En ligne / Hors ligne (non cliquable, sans détails techniques) */}
             <span
-              className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border ${
-                health && (geminiOk || ollamaOk)
-                  ? "bg-emerald-500/10 text-emerald-500 border-emerald-500/30"
-                  : "bg-amber-500/10 text-amber-500 border-amber-500/30"
+              className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border select-none ${
+                isOnline
+                  ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
+                  : "bg-amber-500/10 text-amber-400 border-amber-500/30"
               }`}
             >
-              {health ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-              {providerMode === "offline"
-                ? "100 % Hors ligne"
-                : health
-                  ? geminiOk
-                    ? "En ligne (Gemini)"
-                    : "Local (FastAPI)"
-                  : "Hors ligne (PWA)"}
+              <span className={`w-2 h-2 rounded-full ${isOnline ? "bg-emerald-400" : "bg-amber-400"}`} />
+              {isOnline ? "En ligne" : "Hors ligne"}
             </span>
           </div>
         </header>
 
-        <div className="flex-1 overflow-y-auto px-4 py-6">
-          <div className="max-w-3xl mx-auto space-y-6">
+        {activeView === "library" ? (
+          <LawLibraryView
+            articlesByLaw={articlesByLaw}
+            loading={lawsLoading}
+            darkMode={darkMode}
+            onAskAboutArticle={(law: LawMetaInfo, art: LawArticle) => {
+              setLawFilter(law.id);
+              sendQuestion(`Explique-moi simplement l'article ${art.article} de la ${law.badge} (${law.title}).`);
+            }}
+          />
+        ) : (
+          <>
             {messages.length === 0 ? (
-              <div className="py-8 space-y-6">
-                <div className="text-center space-y-2">
-                  <div className="w-14 h-14 mx-auto rounded-2xl bg-[#0B6E4F]/20 border border-[#F4C95D]/40 flex items-center justify-center text-[#F4C95D]">
-                    <Sparkles className="w-7 h-7" />
+              /* Écran d'accueil centré façon Claude AI */
+              <div className="flex-1 flex flex-col items-center justify-center px-4 py-8 overflow-y-auto">
+                <div className="w-full max-w-2xl space-y-6">
+                  <div className="text-center space-y-3">
+                    <BrandLogo className="w-14 h-14 mx-auto rounded-2xl shadow-md" />
+                    <h2 className="text-2xl sm:text-3xl font-serif font-medium tracking-tight">
+                      Bonjour {session.user.prenom}, comment puis-je vous aider ?
+                    </h2>
+                    <p className="text-sm opacity-65 max-w-md mx-auto">
+                      Posez votre question sur le droit du numérique ou le Code pénal du Bénin.
+                    </p>
                   </div>
-                  <h2 className="text-xl font-bold">Bonjour {session.user.prenom}, comment puis-je vous éclairer ?</h2>
-                  <p className="text-sm text-slate-400 max-w-lg mx-auto">
-                    Posez votre question en langage courant. Chaque réponse s&apos;appuie uniquement sur les textes officiels du Bénin et résout automatiquement les renvois d&apos;articles.
-                  </p>
-                </div>
 
-                <div className="grid sm:grid-cols-2 gap-3">
-                  {SUGGESTED_QUESTIONS.map((q) => (
-                    <button
-                      key={q}
-                      onClick={() => sendQuestion(q)}
-                      className={`text-left p-3.5 rounded-xl border hover:border-[#0B6E4F] text-xs sm:text-sm transition ${cardCls}`}
-                    >
-                      {q}
-                    </button>
-                  ))}
+                  {/* Boîte de saisie centrée style Claude */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      sendQuestion();
+                    }}
+                    className={`border rounded-3xl p-3 space-y-3 ${inputBoxCls}`}
+                  >
+                    <textarea
+                      rows={2}
+                      value={input}
+                      onChange={(e) => setInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          sendQuestion();
+                        }
+                      }}
+                      placeholder="Décrivez votre situation ou posez une question juridique…"
+                      className="w-full bg-transparent px-2 py-1 text-sm sm:text-base resize-none focus:outline-none"
+                    />
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <select
+                        value={lawFilter}
+                        onChange={(e) => setLawFilter(e.target.value)}
+                        className="text-xs bg-transparent border border-current/15 rounded-xl px-2.5 py-1.5 opacity-80 focus:outline-none"
+                      >
+                        <option value="" className="text-black">Toutes les lois du corpus</option>
+                        {LAW_CATALOG.map((l) => (
+                          <option key={l.id} value={l.id} className="text-black">
+                            {l.badge} · {l.title}
+                          </option>
+                        ))}
+                      </select>
+
+                      <button
+                        type="submit"
+                        disabled={loading || !input.trim()}
+                        className="w-9 h-9 rounded-xl bg-[#0B6E4F] hover:bg-emerald-700 disabled:opacity-40 text-white flex items-center justify-center transition"
+                      >
+                        <Send className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </form>
+
+                  <div className="flex flex-wrap justify-center gap-2">
+                    {SUGGESTED_QUESTIONS.map((q) => (
+                      <button
+                        key={q}
+                        onClick={() => sendQuestion(q)}
+                        className={`px-3.5 py-2 rounded-full border text-xs hover:border-[#0B6E4F] transition ${cardCls}`}
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             ) : (
-              messages.map((m) => (
-                <div key={m.id} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
-                  <div
-                    className={`max-w-[90%] sm:max-w-[85%] rounded-2xl px-4 py-3.5 ${
-                      m.role === "user" ? "bg-[#0B6E4F] text-white" : `border ${cardCls}`
-                    }`}
-                  >
-                    {m.role === "user" ? (
-                      <p className="text-sm whitespace-pre-wrap">{m.content}</p>
-                    ) : (
-                      <div className="space-y-3">
-                        <div className={`prose prose-sm max-w-none leading-relaxed ${darkMode ? "prose-invert" : ""}`}>
-                          <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                            {m.content || (loading ? "…" : "")}
-                          </ReactMarkdown>
-                        </div>
-
-                        {m.provider && (
-                          <div className={`flex flex-wrap items-center gap-2 pt-2 border-t text-[11px] text-slate-400 ${darkMode ? "border-[#1E352D]" : "border-slate-200"}`}>
-                            <span className={`px-2 py-0.5 rounded-md ${darkMode ? "bg-[#142620] text-[#F4C95D]" : "bg-emerald-50 text-emerald-800"}`}>
-                              {m.provider} · {m.model}
-                            </span>
-                            {typeof m.latency_s === "number" && <span>{m.latency_s.toFixed(2)}s</span>}
-                            {m.citation_check && m.citation_check.cited.length > 0 && (
-                              <span
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md ${
-                                  m.citation_check.all_verified
-                                    ? "bg-emerald-500/10 text-emerald-500"
-                                    : "bg-amber-500/10 text-amber-500"
-                                }`}
-                              >
-                                <ShieldCheck className="w-3 h-3" />
-                                {m.citation_check.all_verified
-                                  ? "Citations vérifiées"
-                                  : `À vérifier : ${m.citation_check.ungrounded.join(", ")}`}
-                              </span>
-                            )}
+              /* Fil de discussion style Claude AI */
+              <>
+                <div className="flex-1 overflow-y-auto px-4 py-6">
+                  <div className="max-w-3xl mx-auto space-y-6">
+                    {messages.map((m) => (
+                      <div key={m.id} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
+                        {m.role === "user" ? (
+                          <div className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm whitespace-pre-wrap ${cardCls}`}>
+                            {m.content}
                           </div>
-                        )}
-
-                        {m.sources && m.sources.length > 0 && (
-                          <div className="pt-1 space-y-1.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedSources((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
-                              }
-                              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0B6E4F] dark:text-[#F4C95D] hover:underline"
-                            >
-                              <BookOpen className="w-3.5 h-3.5" />
-                              {m.sources.length} article(s) source(s)
-                              {expandedSources[m.id] ? (
-                                <ChevronUp className="w-3.5 h-3.5" />
-                              ) : (
-                                <ChevronDown className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-
-                            {expandedSources[m.id] && (
-                              <div className="space-y-2 pt-1">
-                                {m.sources.map((src, i) => (
-                                  <div
-                                    key={`${src.label}-${i}`}
-                                    className={`p-3 rounded-xl border text-xs space-y-1.5 ${darkMode ? "bg-[#07100D]/90 border-[#1E352D]" : "bg-slate-50 border-slate-200"}`}
-                                  >
-                                    <div className="flex items-center justify-between gap-2">
-                                      <span className="font-semibold text-emerald-500">
-                                        {src.label}
-                                        {src.is_cross_ref && (
-                                          <span className="ml-2 px-1.5 py-0.5 text-[10px] rounded bg-amber-500/20 text-amber-500">
-                                            Renvoi automatique
-                                          </span>
-                                        )}
-                                      </span>
-                                      <button
-                                        onClick={() => openArticle(src)}
-                                        className="text-[11px] text-slate-400 hover:text-emerald-400 underline"
-                                      >
-                                        Lire l&apos;article complet
-                                      </button>
-                                    </div>
-                                    {src.ctx && <div className="text-[11px] text-slate-400">{src.ctx}</div>}
-                                    <p className="whitespace-pre-wrap leading-relaxed line-clamp-6">
-                                      {src.text}
-                                    </p>
-                                  </div>
-                                ))}
+                        ) : (
+                          <div className="w-full flex gap-3.5 items-start">
+                            <BrandLogo className="w-7 h-7 rounded-lg shrink-0 mt-0.5 shadow-xs" />
+                            <div className="min-w-0 flex-1 space-y-3">
+                              <div className={`prose prose-sm sm:prose-base max-w-none leading-relaxed ${darkMode ? "prose-invert" : ""}`}>
+                                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                                  {m.content || (loading ? "…" : "")}
+                                </ReactMarkdown>
                               </div>
-                            )}
+
+                              {m.sources && m.sources.length > 0 && (
+                                <div className="pt-1 space-y-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedSources((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
+                                    }
+                                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[#10B981] hover:underline"
+                                  >
+                                    <BookOpen className="w-3.5 h-3.5" />
+                                    Sources juridiques ({m.sources.length})
+                                    {expandedSources[m.id] ? (
+                                      <ChevronUp className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <ChevronDown className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+
+                                  {expandedSources[m.id] && (
+                                    <div className="space-y-2">
+                                      {m.sources.map((src, i) => (
+                                        <div
+                                          key={`${src.label}-${i}`}
+                                          className={`p-3.5 rounded-2xl border text-xs space-y-1.5 ${cardCls}`}
+                                        >
+                                          <div className="flex items-center justify-between gap-2">
+                                            <span className="font-semibold text-[#10B981]">
+                                              {src.label}
+                                              {src.is_cross_ref && (
+                                                <span className="ml-2 px-1.5 py-0.5 text-[10px] rounded bg-amber-500/15 text-amber-400">
+                                                  Renvoi cité
+                                                </span>
+                                              )}
+                                            </span>
+                                            <button
+                                              onClick={() => openArticle(src)}
+                                              className="text-[11px] opacity-70 hover:opacity-100 underline"
+                                            >
+                                              Lire l&apos;article complet
+                                            </button>
+                                          </div>
+                                          {src.ctx && <div className="text-[11px] opacity-55">{src.ctx}</div>}
+                                          <p className="opacity-85 whitespace-pre-wrap leading-relaxed line-clamp-4">
+                                            {src.text}
+                                          </p>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
                           </div>
                         )}
                       </div>
-                    )}
+                    ))}
+                    {statusMsg && <div className="text-xs text-[#10B981] animate-pulse pl-10">{statusMsg}</div>}
+                    <div ref={endRef} />
                   </div>
                 </div>
-              ))
-            )}
-            {statusMsg && <div className="text-xs text-emerald-500 animate-pulse">{statusMsg}</div>}
-            <div ref={endRef} />
-          </div>
-        </div>
 
-        <footer className={`border-t p-3 sm:p-4 ${darkMode ? "border-[#1E352D] bg-[#07100D]" : "border-slate-200 bg-white"}`}>
-          <div className="max-w-3xl mx-auto space-y-2">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                sendQuestion();
-              }}
-              className="flex gap-2"
-            >
-              <input
-                type="text"
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                placeholder="Posez votre question juridique (ex: sanction harcèlement en ligne)…"
-                disabled={loading}
-                className={`flex-1 border rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-[#0B6E4F] ${inputCls}`}
-              />
-              <button
-                type="submit"
-                disabled={loading || !input.trim()}
-                className="px-4 py-3 rounded-xl bg-[#0B6E4F] hover:bg-emerald-700 disabled:opacity-50 text-white font-medium flex items-center gap-2 transition"
-              >
-                <Send className="w-4 h-4" />
-                <span className="hidden sm:inline">Envoyer</span>
-              </button>
-            </form>
-            <p className="text-[11px] text-slate-400 flex items-center gap-1.5">
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-              Information générale uniquement — ne remplace pas un avocat. Ne saisissez pas de données personnelles sensibles.
-            </p>
-          </div>
-        </footer>
+                <footer className="px-4 pb-4 pt-2">
+                  <div className="max-w-3xl mx-auto space-y-2">
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        sendQuestion();
+                      }}
+                      className={`border rounded-2xl p-2 flex items-end gap-2 ${inputBoxCls}`}
+                    >
+                      <input
+                        type="text"
+                        value={input}
+                        onChange={(e) => setInput(e.target.value)}
+                        placeholder="Répondre à CodeNum BJ…"
+                        disabled={loading}
+                        className="flex-1 bg-transparent px-3 py-2 text-sm focus:outline-none"
+                      />
+                      <select
+                        value={lawFilter}
+                        onChange={(e) => setLawFilter(e.target.value)}
+                        className="hidden sm:block text-xs bg-transparent border border-current/15 rounded-xl px-2 py-2 opacity-75 focus:outline-none"
+                      >
+                        <option value="" className="text-black">Toutes les lois</option>
+                        {LAW_CATALOG.map((l) => (
+                          <option key={l.id} value={l.id} className="text-black">
+                            {l.badge}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="submit"
+                        disabled={loading || !input.trim()}
+                        className="p-2.5 rounded-xl bg-[#0B6E4F] hover:bg-emerald-700 disabled:opacity-40 text-white transition"
+                      >
+                        <Send className="w-4 h-4" />
+                      </button>
+                    </form>
+                    <p className="text-[11px] text-center opacity-50">
+                      Information générale uniquement — ne remplace pas l&apos;avis d&apos;un professionnel du droit.
+                    </p>
+                  </div>
+                </footer>
+              </>
+            )}
+          </>
+        )}
       </main>
 
+      {/* Modale lecture complète d'article */}
       {articleModal && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <div className={`border rounded-2xl max-w-2xl w-full max-h-[80vh] flex flex-col ${cardCls}`}>
-            <div className={`p-4 border-b flex items-center justify-between ${darkMode ? "border-[#1E352D]" : "border-slate-200"}`}>
+            <div className="p-4 border-b border-current/10 flex items-center justify-between">
               <div>
-                <h3 className="font-bold text-emerald-500">
+                <h3 className="font-bold text-[#10B981]">
                   {articleModal.loi} — Article {articleModal.article}
                 </h3>
-                {articleModal.ctx && <p className="text-xs text-slate-400">{articleModal.ctx}</p>}
+                {articleModal.ctx && <p className="text-xs opacity-60">{articleModal.ctx}</p>}
               </div>
-              <button onClick={() => setArticleModal(null)} className="text-slate-400 hover:text-emerald-400">
+              <button onClick={() => setArticleModal(null)} className="opacity-70 hover:opacity-100">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -598,6 +732,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
         </div>
       )}
 
+      {/* Modale Profil uniquement (aucune URL ni paramètre technique) */}
       {showSettings && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <form
@@ -605,48 +740,39 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
             className={`border rounded-2xl max-w-md w-full p-6 space-y-4 ${cardCls}`}
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-bold">Profil &amp; Serveur API</h3>
-              <button type="button" onClick={() => setShowSettings(false)} className="text-slate-400">
+              <h3 className="font-bold">Mon profil</h3>
+              <button type="button" onClick={() => setShowSettings(false)} className="opacity-65">
                 <X className="w-5 h-5" />
               </button>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Nom</label>
+                <label className="block text-xs opacity-70 mb-1">Nom</label>
                 <input
                   value={profileNom}
                   onChange={(e) => setProfileNom(e.target.value)}
                   required
-                  className={`w-full border rounded-xl px-3 py-2 text-sm ${inputCls}`}
+                  className={`w-full border rounded-xl px-3 py-2 text-sm ${inputBoxCls}`}
                 />
               </div>
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Prénom</label>
+                <label className="block text-xs opacity-70 mb-1">Prénom</label>
                 <input
                   value={profilePrenom}
                   onChange={(e) => setProfilePrenom(e.target.value)}
                   required
-                  className={`w-full border rounded-xl px-3 py-2 text-sm ${inputCls}`}
+                  className={`w-full border rounded-xl px-3 py-2 text-sm ${inputBoxCls}`}
                 />
               </div>
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Date de naissance</label>
+              <label className="block text-xs opacity-70 mb-1">Date de naissance</label>
               <input
                 type="date"
                 value={profileDob}
                 onChange={(e) => setProfileDob(e.target.value)}
                 required
-                className={`w-full border rounded-xl px-3 py-2 text-sm ${inputCls}`}
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">URL du backend FastAPI</label>
-              <input
-                value={apiUrlInput}
-                onChange={(e) => setApiUrlInput(e.target.value)}
-                placeholder="http://localhost:8000"
-                className={`w-full border rounded-xl px-3 py-2 text-sm ${inputCls}`}
+                className={`w-full border rounded-xl px-3 py-2 text-sm ${inputBoxCls}`}
               />
             </div>
             <button

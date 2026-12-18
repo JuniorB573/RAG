@@ -121,17 +121,18 @@ export async function runClientOfflineSearch(question: string, lawFilter?: strin
     };
   });
 
-  const bullets = sources.map((s) => {
+  const bullets = sources.slice(0, 3).map((s) => {
     const clean = s.text.replace(/\s+/g, " ").trim();
-    const preview = clean.length > 360 ? `${clean.slice(0, 360)}…` : clean;
+    const firstSent = clean.split(/(?<=[.!?])\s+/).slice(0, 2).join(" ");
+    const preview = firstSent.length > 240 ? `${firstSent.slice(0, 240)}…` : firstSent;
     return `- **[${s.label}]** : ${preview}`;
   });
 
   const answer = [
-    "**Ce que dit la loi** *(mode PWA 100 % hors ligne sur l'appareil)*",
+    "### Ce que dit la loi",
     bullets.join("\n\n"),
-    "**Limites**\nAucun serveur ni modèle génératif n'étant joignable, l'application affiche les extraits officiels les plus pertinents directement depuis la base embarquée.",
-    "Information générale, qui ne remplace pas l'avis d'un avocat ou d'un professionnel du droit.",
+    "### À noter\nOuvrez les articles ci-dessous ou consultez l'espace Bibliothèque des lois pour le texte intégral.",
+    "*Information générale, qui ne remplace pas l'avis d'un professionnel du droit.*",
   ].join("\n\n");
 
   return {

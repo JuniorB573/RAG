@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../../../data/models/app_models.dart';
+import '../../core/clean_markdown.dart';
 import '../../core/theme.dart';
 import '../auth/auth_view_model.dart';
+import '../library/law_library_screen.dart';
 import 'chat_view_model.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -26,12 +28,13 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> {
   final _inputCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
+  bool _showLibrary = false;
 
   static const _suggestions = [
-    "Quelqu'un a publié ma photo sur Facebook sans mon accord. Que dit la loi ?",
-    "Quelle est la sanction du harcèlement par message électronique ?",
-    "Est-ce puni de pirater le compte email de quelqu'un ?",
-    "Que dit la loi sur l'usurpation d'identité en ligne ?",
+    "Ma photo a été publiée sur Facebook sans mon accord",
+    "Sanction du harcèlement par message électronique",
+    "Piratage d'un compte email ou système informatique",
+    "Que change la loi n° 2020-35 pour l'APDP et l'ARCEP ?",
   ];
 
   @override
@@ -82,7 +85,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 style: const TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.bold,
-                  color: AppTheme.emerald,
+                  color: AppTheme.emeraldLight,
                 ),
               ),
               if (item.ctx.isNotEmpty) ...[
@@ -95,7 +98,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   controller: ctrl,
                   child: SelectableText(
                     item.text,
-                    style: const TextStyle(fontSize: 14, height: 1.5),
+                    style: const TextStyle(fontSize: 14, height: 1.55),
                   ),
                 ),
               ),
@@ -111,12 +114,11 @@ class _ChatScreenState extends State<ChatScreen> {
     final nomCtrl = TextEditingController(text: user.nom);
     final prenomCtrl = TextEditingController(text: user.prenom);
     final dobCtrl = TextEditingController(text: user.dateNaissance);
-    final urlCtrl = TextEditingController(text: widget.authViewModel.apiUrl);
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Profil & Serveur API'),
+        title: const Text('Mon profil'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -129,19 +131,14 @@ class _ChatScreenState extends State<ChatScreen> {
                 controller: dobCtrl,
                 decoration: const InputDecoration(labelText: 'Date de naissance (AAAA-MM-JJ)'),
               ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: urlCtrl,
-                decoration: const InputDecoration(labelText: 'URL Backend FastAPI'),
-              ),
             ],
           ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Fermer')),
           FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.emerald),
             onPressed: () async {
-              await widget.authViewModel.setApiUrl(urlCtrl.text);
               await widget.authViewModel.completeOrUpdateProfile(
                 nom: nomCtrl.text,
                 prenom: prenomCtrl.text,
@@ -164,292 +161,405 @@ class _ChatScreenState extends State<ChatScreen> {
         final vm = widget.chatViewModel;
         final authVm = widget.authViewModel;
         final user = authVm.session!.user;
-        _scrollToBottom();
+        if (!_showLibrary) _scrollToBottom();
+
+        final activeThreadTitle = _showLibrary
+            ? 'Bibliothèque des lois'
+            : vm.threads
+                .cast<ConversationThread?>()
+                .firstWhere((t) => t?.id == vm.activeThreadId, orElse: () => null)
+                ?.title ??
+                'CodeNum BJ';
 
         return Scaffold(
           appBar: AppBar(
-            title: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('CodeNum BJ', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-                Text(
-                  vm.mode == ProviderMode.offline
-                      ? '100 % Hors ligne (${vm.offlineChunkCount} articles)'
-                      : (authVm.serverOnline ? 'En ligne + Secours hors ligne' : 'Hors ligne embarqué'),
-                  style: const TextStyle(fontSize: 11, color: Colors.grey),
-                ),
-              ],
+            title: Text(
+              activeThreadTitle,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
             ),
             actions: [
               IconButton(
                 icon: Icon(widget.isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined),
                 onPressed: widget.onToggleTheme,
-                tooltip: 'Changer de thème',
+                tooltip: 'Thème',
               ),
-              IconButton(
-                icon: const Icon(Icons.add_comment_outlined),
-                onPressed: vm.clearChat,
-                tooltip: 'Nouvelle discussion',
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: StatusPill(isOnline: authVm.serverOnline),
               ),
             ],
           ),
           drawer: Drawer(
             child: SafeArea(
-              child: ListView(
-                padding: const EdgeInsets.all(16),
+              child: Column(
                 children: [
-                  Row(
-                    children: [
-                      CircleAvatar(
-                        backgroundColor: AppTheme.emerald.withValues(alpha: 0.2),
-                        child: const Icon(Icons.person, color: AppTheme.gold),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '${user.prenom} ${user.nom}',
-                              style: const TextStyle(fontWeight: FontWeight.bold),
-                            ),
-                            Text(user.email, style: const TextStyle(fontSize: 12, color: Colors.grey)),
-                          ],
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+                    child: Row(
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: Image.asset('assets/logo.png', width: 34, height: 34),
                         ),
+                        const SizedBox(width: 10),
+                        const Text(
+                          'CodeNum BJ',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Column(
+                      children: [
+                        ListTile(
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          selected: !_showLibrary && vm.messages.isEmpty,
+                          selectedTileColor: AppTheme.emerald.withValues(alpha: 0.16),
+                          leading: const Icon(Icons.add_comment_outlined),
+                          title: const Text('Nouvelle discussion', style: TextStyle(fontSize: 14)),
+                          onTap: () {
+                            setState(() => _showLibrary = false);
+                            vm.startNewChat();
+                            Navigator.pop(context);
+                          },
+                        ),
+                        ListTile(
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          selected: _showLibrary,
+                          selectedTileColor: AppTheme.emerald.withValues(alpha: 0.16),
+                          leading: const Icon(Icons.menu_book_outlined),
+                          title: const Text('Bibliothèque des lois', style: TextStyle(fontSize: 14)),
+                          onTap: () {
+                            setState(() => _showLibrary = true);
+                            Navigator.pop(context);
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(18, 14, 18, 6),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'RÉCENTS',
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.grey),
                       ),
-                    ],
+                    ),
                   ),
-                  const Divider(height: 24),
-                  const Text('Mode de fonctionnement', style: TextStyle(fontSize: 12, color: Colors.grey)),
-                  const SizedBox(height: 6),
-                  DropdownButtonFormField<ProviderMode>(
-                    initialValue: vm.mode,
-                    items: const [
-                      DropdownMenuItem(value: ProviderMode.auto, child: Text('Auto (En ligne + Hors ligne)')),
-                      DropdownMenuItem(value: ProviderMode.online, child: Text('En ligne (Gemini)')),
-                      DropdownMenuItem(value: ProviderMode.offline, child: Text('100 % Hors ligne')),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) vm.setMode(v);
-                    },
+                  Expanded(
+                    child: vm.threads.isEmpty
+                        ? const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+                            child: Align(
+                              alignment: Alignment.topLeft,
+                              child: Text(
+                                'Aucune discussion enregistrée',
+                                style: TextStyle(fontSize: 12, color: Colors.grey),
+                              ),
+                            ),
+                          )
+                        : ListView.builder(
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            itemCount: vm.threads.length,
+                            itemBuilder: (_, i) {
+                              final t = vm.threads[i];
+                              final selected = !_showLibrary && t.id == vm.activeThreadId;
+                              return ListTile(
+                                dense: true,
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                selected: selected,
+                                selectedTileColor: Colors.grey.withValues(alpha: 0.14),
+                                leading: const Icon(Icons.chat_bubble_outline, size: 17),
+                                title: Text(
+                                  t.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 13),
+                                ),
+                                trailing: IconButton(
+                                  icon: const Icon(Icons.delete_outline, size: 17),
+                                  onPressed: () => vm.deleteThread(t.id),
+                                ),
+                                onTap: () {
+                                  setState(() => _showLibrary = false);
+                                  vm.openThread(t);
+                                  Navigator.pop(context);
+                                },
+                              );
+                            },
+                          ),
                   ),
-                  const SizedBox(height: 16),
-                  const Text('Filtrer par loi', style: TextStyle(fontSize: 12, color: Colors.grey)),
-                  const SizedBox(height: 6),
-                  DropdownButtonFormField<String>(
-                    initialValue: vm.lawFilter ?? '',
-                    items: const [
-                      DropdownMenuItem(value: '', child: Text('Toutes les lois')),
-                      DropdownMenuItem(value: 'CODE-DU-NUMERIQUE', child: Text('Code du numérique (2017-20)')),
-                      DropdownMenuItem(value: 'LOI-2020-35-CODE-NUMERIQUE', child: Text('Loi n° 2020-35 (2021)')),
-                      DropdownMenuItem(value: 'le-nouveau-code-penal-2018', child: Text('Code pénal (2018-16)')),
-                    ],
-                    onChanged: vm.setLawFilter,
-                  ),
-                  const SizedBox(height: 20),
-                  ListTile(
-                    leading: const Icon(Icons.settings_outlined),
-                    title: const Text('Profil & Serveur API'),
-                    onTap: () {
-                      Navigator.pop(context);
-                      _openProfileDialog();
-                    },
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.logout, color: Colors.redAccent),
-                    title: const Text('Se déconnecter', style: TextStyle(color: Colors.redAccent)),
-                    onTap: () {
-                      Navigator.pop(context);
-                      authVm.logout();
-                    },
+                  const Divider(height: 1),
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Row(
+                      children: [
+                        CircleAvatar(
+                          radius: 17,
+                          backgroundColor: AppTheme.emerald.withValues(alpha: 0.2),
+                          child: const Icon(Icons.person, size: 18, color: AppTheme.emeraldLight),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${user.prenom} ${user.nom}',
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                              ),
+                              Text(
+                                user.email,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 11, color: Colors.grey),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.settings_outlined, size: 19),
+                          onPressed: () {
+                            Navigator.pop(context);
+                            _openProfileDialog();
+                          },
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.logout, size: 19, color: Colors.redAccent),
+                          onPressed: () {
+                            Navigator.pop(context);
+                            authVm.logout();
+                          },
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
             ),
           ),
-          body: Column(
-            children: [
-              Expanded(
-                child: vm.messages.isEmpty
-                    ? ListView(
-                        padding: const EdgeInsets.all(18),
-                        children: [
-                          const SizedBox(height: 16),
-                          Center(
-                            child: Container(
-                              width: 58,
-                              height: 58,
-                              decoration: BoxDecoration(
-                                color: AppTheme.emerald.withValues(alpha: 0.18),
-                                borderRadius: BorderRadius.circular(16),
-                                border: Border.all(color: AppTheme.gold.withValues(alpha: 0.4)),
-                              ),
-                              child: const Icon(Icons.balance, color: AppTheme.gold, size: 30),
-                            ),
-                          ),
-                          const SizedBox(height: 14),
-                          Text(
-                            'Bonjour ${user.prenom} !',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-                          ),
-                          const SizedBox(height: 6),
-                          const Text(
-                            'Posez vos questions sur le droit du numérique au Bénin. Disponible en ligne et 100 % hors ligne.',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(fontSize: 13, color: Colors.grey),
-                          ),
-                          const SizedBox(height: 20),
-                          for (final s in _suggestions)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: Card(
-                                child: ListTile(
-                                  title: Text(s, style: const TextStyle(fontSize: 13)),
-                                  trailing: const Icon(Icons.arrow_forward_ios, size: 14),
-                                  onTap: () => vm.sendQuestion(s),
-                                ),
-                              ),
-                            ),
-                        ],
-                      )
-                    : ListView.builder(
-                        controller: _scrollCtrl,
-                        padding: const EdgeInsets.all(14),
-                        itemCount: vm.messages.length,
-                        itemBuilder: (context, index) {
-                          final m = vm.messages[index];
-                          final isUser = m.role == 'user';
-                          return Align(
-                            alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-                            child: Container(
-                              constraints: BoxConstraints(
-                                maxWidth: MediaQuery.of(context).size.width * 0.88,
-                              ),
-                              margin: const EdgeInsets.only(bottom: 12),
-                              padding: const EdgeInsets.all(14),
-                              decoration: BoxDecoration(
-                                color: isUser
-                                    ? AppTheme.emerald
-                                    : Theme.of(context).cardTheme.color,
-                                borderRadius: BorderRadius.circular(16),
-                                border: isUser
-                                    ? null
-                                    : Border.all(
-                                        color: widget.isDark
-                                            ? AppTheme.nightBorder
-                                            : const Color(0xFFE2E8F0),
-                                      ),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  SelectableText(
-                                    m.content.isEmpty && vm.loading ? '…' : m.content,
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      height: 1.45,
-                                      color: isUser ? Colors.white : null,
-                                    ),
-                                  ),
-                                  if (!isUser && m.provider != null) ...[
-                                    const SizedBox(height: 8),
-                                    Text(
-                                      '${m.provider} · ${m.model ?? ""} · ${(m.latencyS ?? 0).toStringAsFixed(2)}s',
-                                      style: const TextStyle(fontSize: 11, color: Colors.grey),
-                                    ),
-                                  ],
-                                  if (!isUser && m.sources.isNotEmpty) ...[
-                                    const SizedBox(height: 8),
-                                    Wrap(
-                                      spacing: 6,
-                                      runSpacing: 6,
-                                      children: [
-                                        for (final src in m.sources)
-                                          ActionChip(
-                                            avatar: Icon(
-                                              src.isCrossRef ? Icons.link : Icons.menu_book_outlined,
-                                              size: 14,
-                                              color: AppTheme.goldDark,
-                                            ),
-                                            label: Text(
-                                              src.isCrossRef ? '${src.label} (renvoi)' : src.label,
-                                              style: const TextStyle(fontSize: 11),
-                                            ),
-                                            onPressed: () => _showArticleSheet(src),
-                                          ),
-                                      ],
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-              ),
-              if (vm.statusMessage != null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                  child: Row(
-                    children: [
-                      const SizedBox(
-                        width: 12,
-                        height: 12,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          vm.statusMessage!,
-                          style: const TextStyle(fontSize: 12, color: AppTheme.emerald),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
-                child: Row(
+          body: _showLibrary
+              ? LawLibraryView(
+                  chatViewModel: vm,
+                  onAskArticle: (law, art) {
+                    setState(() => _showLibrary = false);
+                    vm.setLawFilter(law.id);
+                    vm.sendQuestion(
+                      'Explique-moi simplement l\'article ${art.article} de la ${law.badge} (${law.title}).',
+                    );
+                  },
+                )
+              : Column(
                   children: [
                     Expanded(
-                      child: TextField(
-                        controller: _inputCtrl,
-                        textInputAction: TextInputAction.send,
-                        onSubmitted: (v) {
-                          _inputCtrl.clear();
-                          vm.sendQuestion(v);
-                        },
-                        decoration: const InputDecoration(
-                          hintText: 'Posez votre question juridique…',
-                          contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      child: vm.messages.isEmpty
+                          ? ListView(
+                              padding: const EdgeInsets.all(20),
+                              children: [
+                                const SizedBox(height: 28),
+                                Center(
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(18),
+                                    child: Image.asset('assets/logo.png', width: 64, height: 64),
+                                  ),
+                                ),
+                                const SizedBox(height: 16),
+                                Text(
+                                  'Bonjour ${user.prenom},\ncomment puis-je vous aider ?',
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600, height: 1.25),
+                                ),
+                                const SizedBox(height: 8),
+                                const Text(
+                                  'Posez votre question sur le droit du numérique ou le Code pénal du Bénin.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(fontSize: 13, color: Colors.grey),
+                                ),
+                                const SizedBox(height: 22),
+                                for (final s in _suggestions)
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 8),
+                                    child: Card(
+                                      child: ListTile(
+                                        title: Text(s, style: const TextStyle(fontSize: 13.5)),
+                                        trailing: const Icon(Icons.arrow_forward_ios, size: 14),
+                                        onTap: () => vm.sendQuestion(s),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            )
+                          : ListView.builder(
+                              controller: _scrollCtrl,
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+                              itemCount: vm.messages.length,
+                              itemBuilder: (context, index) {
+                                final m = vm.messages[index];
+                                final isUser = m.role == 'user';
+                                if (isUser) {
+                                  return Align(
+                                    alignment: Alignment.centerRight,
+                                    child: Container(
+                                      constraints: BoxConstraints(
+                                        maxWidth: MediaQuery.of(context).size.width * 0.82,
+                                      ),
+                                      margin: const EdgeInsets.only(bottom: 16),
+                                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                                      decoration: BoxDecoration(
+                                        color: Theme.of(context).cardTheme.color,
+                                        borderRadius: BorderRadius.circular(16),
+                                        border: Border.all(
+                                          color: widget.isDark
+                                              ? AppTheme.nightBorder
+                                              : const Color(0xFFE4E1D6),
+                                        ),
+                                      ),
+                                      child: SelectableText(
+                                        m.content,
+                                        style: const TextStyle(fontSize: 14.5, height: 1.4),
+                                      ),
+                                    ),
+                                  );
+                                }
+
+                                return Padding(
+                                  padding: const EdgeInsets.only(bottom: 18),
+                                  child: Row(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: Image.asset('assets/logo.png', width: 26, height: 26),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            CleanMarkdownText(
+                                              text: m.content.isEmpty && vm.loading ? '…' : m.content,
+                                            ),
+                                            if (m.sources.isNotEmpty) ...[
+                                              const SizedBox(height: 10),
+                                              Wrap(
+                                                spacing: 6,
+                                                runSpacing: 6,
+                                                children: [
+                                                  for (final src in m.sources)
+                                                    ActionChip(
+                                                      avatar: Icon(
+                                                        src.isCrossRef
+                                                            ? Icons.link
+                                                            : Icons.menu_book_outlined,
+                                                        size: 14,
+                                                        color: AppTheme.emeraldLight,
+                                                      ),
+                                                      label: Text(
+                                                        src.isCrossRef
+                                                            ? '${src.label} (renvoi)'
+                                                            : src.label,
+                                                        style: const TextStyle(fontSize: 11),
+                                                      ),
+                                                      onPressed: () => _showArticleSheet(src),
+                                                    ),
+                                                ],
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                    if (vm.statusMessage != null)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                        child: Row(
+                          children: [
+                            const SizedBox(
+                              width: 12,
+                              height: 12,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                vm.statusMessage!,
+                                style: const TextStyle(fontSize: 12, color: AppTheme.emeraldLight),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+                      child: Column(
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: _inputCtrl,
+                                  textInputAction: TextInputAction.send,
+                                  onSubmitted: (v) {
+                                    _inputCtrl.clear();
+                                    vm.sendQuestion(v);
+                                  },
+                                  decoration: const InputDecoration(
+                                    hintText: 'Posez votre question à CodeNum BJ…',
+                                    contentPadding:
+                                        EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              IconButton.filled(
+                                style: IconButton.styleFrom(backgroundColor: AppTheme.emerald),
+                                onPressed: vm.loading
+                                    ? null
+                                    : () {
+                                        final txt = _inputCtrl.text;
+                                        _inputCtrl.clear();
+                                        vm.sendQuestion(txt);
+                                      },
+                                icon: const Icon(Icons.send, color: Colors.white),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          DropdownButtonFormField<String>(
+                            initialValue: vm.lawFilter ?? '',
+                            isDense: true,
+                            decoration: const InputDecoration(
+                              contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                            ),
+                            items: const [
+                              DropdownMenuItem(value: '', child: Text('Toutes les lois (2017-20, 2020-35, Code pénal)', style: TextStyle(fontSize: 12))),
+                              DropdownMenuItem(value: 'CODE-DU-NUMERIQUE', child: Text('Loi 2017-20 · Code du numérique', style: TextStyle(fontSize: 12))),
+                              DropdownMenuItem(value: 'LOI-2020-35-CODE-NUMERIQUE', child: Text('Loi 2020-35 · Modification Code du numérique', style: TextStyle(fontSize: 12))),
+                              DropdownMenuItem(value: 'le-nouveau-code-penal-2018', child: Text('Loi 2018-16 · Code pénal', style: TextStyle(fontSize: 12))),
+                            ],
+                            onChanged: vm.setLawFilter,
+                          ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(width: 8),
-                    IconButton.filled(
-                      style: IconButton.styleFrom(backgroundColor: AppTheme.emerald),
-                      onPressed: vm.loading
-                          ? null
-                          : () {
-                              final txt = _inputCtrl.text;
-                              _inputCtrl.clear();
-                              vm.sendQuestion(txt);
-                            },
-                      icon: const Icon(Icons.send, color: Colors.white),
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(12, 2, 12, 8),
+                      child: Text(
+                        'Information générale uniquement — ne remplace pas un professionnel du droit.',
+                        style: TextStyle(fontSize: 10, color: Colors.grey),
+                      ),
                     ),
                   ],
                 ),
-              ),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(12, 2, 12, 8),
-                child: Text(
-                  'Information générale uniquement — ne remplace pas un avocat.',
-                  style: TextStyle(fontSize: 10, color: Colors.grey),
-                ),
-              ),
-            ],
-          ),
         );
       },
     );

@@ -7,7 +7,8 @@ import '../models/app_models.dart';
 
 /// Client HTTP/SSE vers le backend FastAPI CodeNum BJ.
 class ApiService {
-  ApiService({String baseUrl = 'http://10.0.2.2:8000'}) : _baseUrl = baseUrl;
+  ApiService({String baseUrl = 'https://codenum-bj-api-production.up.railway.app'})
+      : _baseUrl = baseUrl;
 
   String _baseUrl;
   String get baseUrl => _baseUrl;

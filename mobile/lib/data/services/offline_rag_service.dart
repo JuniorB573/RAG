@@ -312,35 +312,38 @@ class OfflineRagService {
       caseSensitive: false,
     );
 
-    for (final s in sources) {
+    for (final s in sources.take(3)) {
       final clean = s.text.replaceAll(RegExp(r'\s+'), ' ').trim();
       final sents = clean.split(RegExp(r'(?<=[.!?])\s+')).where((x) => x.length > 20).toList();
-      final excerpt = sents.isNotEmpty ? sents.take(2).join(' ') : clean;
-      final tag = s.isCrossRef ? ' *(renvoi)*' : '';
+      var excerpt = sents.isNotEmpty ? sents.first : clean;
+      if (excerpt.length > 230) {
+        excerpt = '${excerpt.substring(0, 229)}…';
+      }
+      final tag = s.isCrossRef ? ' (renvoi)' : '';
       lawBullets.add('- **[${s.label}]**$tag : $excerpt');
 
       for (final sent in sents) {
-        if (sanctionRe.hasMatch(sent) && sanctionBullets.length < 5) {
+        if (sanctionRe.hasMatch(sent) && sent.length <= 250 && sanctionBullets.length < 4) {
           sanctionBullets.add('- **[${s.label}]** : $sent');
         }
       }
     }
 
     final buf = StringBuffer()
-      ..writeln('**Ce que dit la loi** *(mode 100 % hors ligne sur Android)*\n')
+      ..writeln('### Ce que dit la loi\n')
       ..writeln(lawBullets.join('\n\n'));
 
     if (sanctionBullets.isNotEmpty) {
       buf
-        ..writeln('\n**Sanctions, peines ou délais mentionnés**\n')
+        ..writeln('\n### Sanctions ou délais prévus\n')
         ..writeln(sanctionBullets.join('\n'));
     }
 
     buf
-      ..writeln('\n**Limites**\n')
+      ..writeln('\n### À noter\n')
       ..writeln(
-        'Réponse générée localement à partir des textes officiels embarqués (sans connexion Internet). Consultez les articles complets ci-dessous.\n\n'
-        "Information générale, qui ne remplace pas l'avis d'un avocat ou d'un professionnel du droit.",
+        'Touchez les articles sources ci-dessous ou ouvrez la Bibliothèque des lois pour lire le texte intégral.\n\n'
+        "*Information générale, qui ne remplace pas l'avis d'un professionnel du droit.*",
       );
     return buf.toString();
   }
@@ -357,5 +360,40 @@ class OfflineRagService {
       ctx: parts.first.ctx,
       text: parts.map((p) => p.text).join('\n\n'),
     );
+  }
+
+  Future<List<SourceItem>> getArticlesForLaw(String loi) async {
+    await ensureLoaded();
+    final grouped = <String, SourceItem>{};
+    for (final c in _chunks) {
+      if (c.loi != loi) continue;
+      final art = c.article ?? 'Extrait';
+      final prev = grouped[art];
+      if (prev == null) {
+        grouped[art] = SourceItem(
+          label: 'Article $art',
+          loi: loi,
+          article: art,
+          ctx: c.ctx,
+          text: c.text,
+        );
+      } else {
+        grouped[art] = SourceItem(
+          label: prev.label,
+          loi: loi,
+          article: art,
+          ctx: prev.ctx,
+          text: '${prev.text}\n\n${c.text}',
+        );
+      }
+    }
+    final list = grouped.values.toList();
+    list.sort((a, b) {
+      final na = int.tryParse((a.article ?? '').replaceAll(RegExp(r'\D'), '')) ?? 0;
+      final nb = int.tryParse((b.article ?? '').replaceAll(RegExp(r'\D'), '')) ?? 0;
+      if (na != nb) return na.compareTo(nb);
+      return (a.article ?? '').compareTo(b.article ?? '');
+    });
+    return list;
   }
 }

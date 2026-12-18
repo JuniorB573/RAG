@@ -1,9 +1,10 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { Scale, Mail, Lock, User, Calendar, Wifi, WifiOff, ArrowRight, CheckCircle2 } from "lucide-react";
+import { Mail, Lock, User, Calendar, ArrowRight, CheckCircle2 } from "lucide-react";
 import { loginUser, loginWithGoogleToken, registerUser, updateProfile } from "@/lib/api";
 import { StoredSession } from "@/lib/offlineAuth";
+import BrandLogo from "./BrandLogo";
 
 declare global {
   interface Window {
@@ -37,10 +38,12 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
   const [error, setError] = useState<string | null>(null);
   const googleBtnRef = useRef<HTMLDivElement | null>(null);
 
-  const googleClientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "";
+  const googleClientId = (process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "").split(",")[0].trim();
+  const isOnline = backendOnline || (typeof navigator !== "undefined" ? navigator.onLine : true);
+  const canTryGoogle = Boolean(googleClientId && isOnline);
 
   useEffect(() => {
-    if (!googleClientId || !backendOnline || needsProfileSession) return;
+    if (!canTryGoogle || needsProfileSession) return;
     const scriptId = "google-gsi-script";
     const initGsi = () => {
       if (!window.google || !googleBtnRef.current) return;
@@ -62,7 +65,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
               onAuthenticated(session);
             }
           } catch (err) {
-            setError(err instanceof Error ? err.message : "Erreur Google Sign-In.");
+            setError(err instanceof Error ? err.message : "Erreur de connexion Google.");
           } finally {
             setLoading(false);
           }
@@ -89,7 +92,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
     } else {
       initGsi();
     }
-  }, [googleClientId, backendOnline, needsProfileSession, onAuthenticated, tab]);
+  }, [canTryGoogle, googleClientId, needsProfileSession, onAuthenticated, tab]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -124,27 +127,26 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-[#07100D] via-[#0B1C16] to-[#0F241C] text-slate-100 flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-[#0F1B17]/95 border border-[#1E352D] rounded-2xl shadow-2xl p-6 sm:p-8 backdrop-blur">
+    <div className="min-h-screen bg-[#1A1A18] text-[#ECECEC] flex items-center justify-center p-4">
+      <div className="w-full max-w-md bg-[#232321] border border-[#343430] rounded-3xl shadow-2xl p-6 sm:p-8">
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-[#0B6E4F]/25 border border-[#F4C95D]/40 flex items-center justify-center text-[#F4C95D]">
-              <Scale className="w-6 h-6" />
-            </div>
+            <BrandLogo className="w-11 h-11 rounded-xl shadow" />
             <div>
               <h1 className="text-lg font-bold tracking-tight text-white">CodeNum BJ</h1>
-              <p className="text-xs text-slate-400">Lois numériques &amp; Code pénal du Bénin</p>
+              <p className="text-xs text-[#A8A69E]">Assistant juridique du Bénin</p>
             </div>
           </div>
+          {/* Pastille passive uniquement : En ligne / Hors ligne */}
           <span
-            className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border ${
-              backendOnline
+            className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border select-none ${
+              isOnline
                 ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/30"
                 : "bg-amber-500/10 text-amber-300 border-amber-500/30"
             }`}
           >
-            {backendOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-            {backendOnline ? "En ligne" : "Hors ligne"}
+            <span className={`w-2 h-2 rounded-full ${isOnline ? "bg-emerald-400" : "bg-amber-400"}`} />
+            {isOnline ? "En ligne" : "Hors ligne"}
           </span>
         </div>
 
@@ -153,48 +155,48 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
             <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 flex items-start gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
-                Compte Google connecté ({needsProfileSession.user.email}). Complétez vos informations pour finaliser :
+                Compte Google connecté ({needsProfileSession.user.email}). Complétez vos informations :
               </span>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Nom</label>
+                <label className="block text-xs font-medium text-[#A8A69E] mb-1">Nom</label>
                 <div className="relative">
-                  <User className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
+                  <User className="w-4 h-4 text-[#7D7B73] absolute left-3 top-3" />
                   <input
                     type="text"
                     required
                     value={nom}
                     onChange={(e) => setNom(e.target.value)}
                     placeholder="KOUASSI"
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-emerald-500"
+                    className="w-full bg-[#1A1A18] border border-[#343430] rounded-xl pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-[#0B6E4F]"
                   />
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Prénom</label>
+                <label className="block text-xs font-medium text-[#A8A69E] mb-1">Prénom</label>
                 <input
                   type="text"
                   required
                   value={prenom}
                   onChange={(e) => setPrenom(e.target.value)}
                   placeholder="Afi"
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-emerald-500"
+                  className="w-full bg-[#1A1A18] border border-[#343430] rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-[#0B6E4F]"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Date de naissance</label>
+              <label className="block text-xs font-medium text-[#A8A69E] mb-1">Date de naissance</label>
               <div className="relative">
-                <Calendar className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
+                <Calendar className="w-4 h-4 text-[#7D7B73] absolute left-3 top-3" />
                 <input
                   type="date"
                   required
                   value={dateNaissance}
                   onChange={(e) => setDateNaissance(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-emerald-500"
+                  className="w-full bg-[#1A1A18] border border-[#343430] rounded-xl pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-[#0B6E4F]"
                 />
               </div>
             </div>
@@ -204,15 +206,15 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
             <button
               type="submit"
               disabled={loading}
-              className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold py-2.5 rounded-xl flex items-center justify-center gap-2 transition"
+              className="w-full bg-[#0B6E4F] hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold py-2.5 rounded-xl flex items-center justify-center gap-2 transition"
             >
-              {loading ? "Enregistrement…" : "Accéder à l'assistant"}
+              {loading ? "Enregistrement…" : "Continuer"}
               <ArrowRight className="w-4 h-4" />
             </button>
           </form>
         ) : (
           <>
-            <div className="grid grid-cols-2 bg-slate-950 p-1 rounded-xl border border-slate-800 mb-5">
+            <div className="grid grid-cols-2 bg-[#1A1A18] p-1 rounded-xl border border-[#343430] mb-5">
               <button
                 type="button"
                 onClick={() => {
@@ -220,7 +222,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
                   setError(null);
                 }}
                 className={`py-2 text-sm font-medium rounded-lg transition ${
-                  tab === "login" ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-slate-200"
+                  tab === "login" ? "bg-[#0B6E4F] text-white" : "text-[#A8A69E] hover:text-white"
                 }`}
               >
                 Connexion
@@ -232,7 +234,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
                   setError(null);
                 }}
                 className={`py-2 text-sm font-medium rounded-lg transition ${
-                  tab === "register" ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-slate-200"
+                  tab === "register" ? "bg-[#0B6E4F] text-white" : "text-[#A8A69E] hover:text-white"
                 }`}
               >
                 Inscription
@@ -244,42 +246,42 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
                 <>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-medium text-slate-300 mb-1">Nom</label>
+                      <label className="block text-xs font-medium text-[#A8A69E] mb-1">Nom</label>
                       <div className="relative">
-                        <User className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
+                        <User className="w-4 h-4 text-[#7D7B73] absolute left-3 top-3" />
                         <input
                           type="text"
                           required
                           value={nom}
                           onChange={(e) => setNom(e.target.value)}
                           placeholder="ADOGOUN"
-                          className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-emerald-500"
+                          className="w-full bg-[#1A1A18] border border-[#343430] rounded-xl pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-[#0B6E4F]"
                         />
                       </div>
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-300 mb-1">Prénom</label>
+                      <label className="block text-xs font-medium text-[#A8A69E] mb-1">Prénom</label>
                       <input
                         type="text"
                         required
                         value={prenom}
                         onChange={(e) => setPrenom(e.target.value)}
                         placeholder="Déo Gracias"
-                        className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-emerald-500"
+                        className="w-full bg-[#1A1A18] border border-[#343430] rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-[#0B6E4F]"
                       />
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">Date de naissance</label>
+                    <label className="block text-xs font-medium text-[#A8A69E] mb-1">Date de naissance</label>
                     <div className="relative">
-                      <Calendar className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
+                      <Calendar className="w-4 h-4 text-[#7D7B73] absolute left-3 top-3" />
                       <input
                         type="date"
                         required
                         value={dateNaissance}
                         onChange={(e) => setDateNaissance(e.target.value)}
-                        className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-emerald-500"
+                        className="w-full bg-[#1A1A18] border border-[#343430] rounded-xl pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-[#0B6E4F]"
                       />
                     </div>
                   </div>
@@ -287,24 +289,24 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
               )}
 
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Adresse email</label>
+                <label className="block text-xs font-medium text-[#A8A69E] mb-1">Adresse email</label>
                 <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
+                  <Mail className="w-4 h-4 text-[#7D7B73] absolute left-3 top-3" />
                   <input
                     type="email"
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="exemple@domaine.bj"
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-emerald-500"
+                    className="w-full bg-[#1A1A18] border border-[#343430] rounded-xl pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-[#0B6E4F]"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Mot de passe</label>
+                <label className="block text-xs font-medium text-[#A8A69E] mb-1">Mot de passe</label>
                 <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
+                  <Lock className="w-4 h-4 text-[#7D7B73] absolute left-3 top-3" />
                   <input
                     type="password"
                     required
@@ -312,7 +314,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••"
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-emerald-500"
+                    className="w-full bg-[#1A1A18] border border-[#343430] rounded-xl pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-[#0B6E4F]"
                   />
                 </div>
               </div>
@@ -324,7 +326,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold py-2.5 rounded-xl flex items-center justify-center gap-2 transition"
+                className="w-full bg-[#0B6E4F] hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold py-2.5 rounded-xl flex items-center justify-center gap-2 transition"
               >
                 {loading
                   ? "Traitement…"
@@ -335,28 +337,23 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
               </button>
             </form>
 
-            <div className="my-5 flex items-center gap-3">
-              <div className="h-px flex-1 bg-slate-800" />
-              <span className="text-xs text-slate-500">ou</span>
-              <div className="h-px flex-1 bg-slate-800" />
-            </div>
-
-            {backendOnline && googleClientId ? (
-              <div className="flex justify-center">
-                <div ref={googleBtnRef} />
-              </div>
-            ) : (
-              <div className="text-center text-xs text-slate-400 bg-slate-950/70 border border-slate-800 rounded-xl p-3">
-                {!backendOnline
-                  ? "Connexion Google disponible dès que Internet et le serveur sont actifs. En mode hors ligne, utilisez la connexion / inscription locale ci-dessus."
-                  : "Pour activer le bouton Google Sign-In, définissez NEXT_PUBLIC_GOOGLE_CLIENT_ID et GOOGLE_CLIENT_ID."}
-              </div>
+            {canTryGoogle && (
+              <>
+                <div className="my-5 flex items-center gap-3">
+                  <div className="h-px flex-1 bg-[#343430]" />
+                  <span className="text-xs text-[#7D7B73]">ou</span>
+                  <div className="h-px flex-1 bg-[#343430]" />
+                </div>
+                <div className="flex justify-center">
+                  <div ref={googleBtnRef} />
+                </div>
+              </>
             )}
           </>
         )}
 
-        <p className="mt-6 text-[11px] text-center text-slate-500">
-          Accessible en ligne (Vercel + IA) et 100 % hors ligne (base embarquée). Ne saisissez pas de données sensibles dans le chat.
+        <p className="mt-6 text-[11px] text-center text-[#7D7B73]">
+          Information juridique générale sur le droit du numérique au Bénin.
         </p>
       </div>
     </div>

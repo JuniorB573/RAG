@@ -317,14 +317,17 @@ def _stream_gguf(prompt: str, system: str, model_path: str, temperature: float, 
     }
 
 
-def _extract_sentences(text: str, max_sentences: int = 3) -> list[str]:
+def _extract_sentences(text: str, max_sentences: int = 2, max_chars: int = 260) -> list[str]:
     clean = re.sub(r"\s+", " ", text).strip()
-    sents = re.split(r"(?<=[.!?])\s+", clean)
-    return [s.strip() for s in sents if len(s.strip()) > 20][:max_sentences]
+    sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", clean) if len(s.strip()) > 20]
+    out = []
+    for s in sents[:max_sentences]:
+        out.append(s if len(s) <= max_chars else s[: max_chars - 1].rstrip() + "…")
+    return out
 
 
 def extractive_answer(question: str, sources: list[dict]) -> str:
-    """Synthèse structurée 100 % locale sans LLM lorsque ni Gemini ni Ollama/GGUF ne sont actifs."""
+    """Synthèse précise et concise lorsque le mode hors ligne autonome est actif."""
     if not sources:
         return REFUSAL
 
@@ -335,30 +338,29 @@ def extractive_answer(question: str, sources: list[dict]) -> str:
         re.IGNORECASE,
     )
 
-    for src in sources[:5]:
-        sents = _extract_sentences(src["text"], max_sentences=3)
+    for src in sources[:3]:
+        sents = _extract_sentences(src["text"], max_sentences=2, max_chars=240)
         if not sents:
             continue
-        snippet = " ".join(sents[:2])
-        tag = " *(article cité en renvoi)*" if src.get("is_cross_ref") else ""
+        snippet = " ".join(sents[:1])
+        tag = " (renvoi)" if src.get("is_cross_ref") else ""
         law_lines.append(f"- **[{src['label']}]**{tag} : {snippet}")
         for sent in re.split(r"(?<=[.!?;])\s+", re.sub(r"\s+", " ", src["text"])):
-            if sanction_re.search(sent) and len(sent.strip()) > 15:
-                sanction_lines.append(f"- **[{src['label']}]** : {sent.strip()}")
+            s_clean = sent.strip()
+            if sanction_re.search(s_clean) and 20 < len(s_clean) <= 260:
+                sanction_lines.append(f"- **[{src['label']}]** : {s_clean}")
 
     parts = [
-        "**Ce que dit la loi** *(mode hors ligne extractif — extraits directs)*",
-        "\n".join(law_lines) if law_lines else "- Consultez les extraits officiels ci-dessous.",
+        "### Ce que dit la loi",
+        "\n".join(law_lines) if law_lines else "- Consultez les articles ci-dessous.",
     ]
     if sanction_lines:
-        # Déduplication simple en préservant l'ordre
-        unique_sanctions = list(dict.fromkeys(sanction_lines))[:6]
-        parts.append("\n**Sanctions, peines ou délais mentionnés**\n" + "\n".join(unique_sanctions))
+        unique_sanctions = list(dict.fromkeys(sanction_lines))[:4]
+        parts.append("### Sanctions ou délais prévus\n" + "\n".join(unique_sanctions))
     parts.append(
-        "\n**Limites**\n"
-        "Réponse assemblée localement par extraction directe sans modèle génératif (mode hors ligne autonome). "
-        "Vérifiez le texte intégral des articles dans le panneau des sources.\n\n"
-        "Information générale, qui ne remplace pas l'avis d'un avocat ou d'un professionnel du droit."
+        "### À noter\n"
+        "Consultez le texte intégral des articles dans la section Sources ou l'espace Bibliothèque des lois.\n\n"
+        "*Information générale, qui ne remplace pas l'avis d'un professionnel du droit.*"
     )
     return "\n\n".join(parts)
 

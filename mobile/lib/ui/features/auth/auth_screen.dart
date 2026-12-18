@@ -46,32 +46,6 @@ class _AuthScreenState extends State<AuthScreen> {
     }
   }
 
-  Future<void> _openApiConfigDialog() async {
-    final ctrl = TextEditingController(text: widget.viewModel.apiUrl);
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Serveur API CodeNum BJ'),
-        content: TextField(
-          controller: ctrl,
-          decoration: const InputDecoration(
-            labelText: 'URL FastAPI (ex: http://10.0.2.2:8000 ou URL Render)',
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
-          FilledButton(
-            onPressed: () async {
-              await widget.viewModel.setApiUrl(ctrl.text);
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-            child: const Text('Tester & Enregistrer'),
-          ),
-        ],
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -103,17 +77,14 @@ class _AuthScreenState extends State<AuthScreen> {
                           children: [
                             Row(
                               children: [
-                                Container(
-                                  width: 44,
-                                  height: 44,
-                                  decoration: BoxDecoration(
-                                    color: AppTheme.emerald.withValues(alpha: 0.2),
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(
-                                      color: AppTheme.gold.withValues(alpha: 0.45),
-                                    ),
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: Image.asset(
+                                    'assets/logo.png',
+                                    width: 44,
+                                    height: 44,
+                                    fit: BoxFit.cover,
                                   ),
-                                  child: const Icon(Icons.balance, color: AppTheme.gold),
                                 ),
                                 const SizedBox(width: 12),
                                 const Expanded(
@@ -125,24 +96,14 @@ class _AuthScreenState extends State<AuthScreen> {
                                         style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
                                       ),
                                       Text(
-                                        'Lois numériques & Code pénal',
+                                        'Assistant juridique du Bénin',
                                         style: TextStyle(fontSize: 12, color: Colors.grey),
                                       ),
                                     ],
                                   ),
                                 ),
-                                ActionChip(
-                                  avatar: Icon(
-                                    vm.serverOnline ? Icons.wifi : Icons.wifi_off,
-                                    size: 16,
-                                    color: vm.serverOnline ? Colors.greenAccent : Colors.amber,
-                                  ),
-                                  label: Text(
-                                    vm.serverOnline ? 'En ligne' : 'Hors ligne',
-                                    style: const TextStyle(fontSize: 11),
-                                  ),
-                                  onPressed: _openApiConfigDialog,
-                                ),
+                                // Pastille passive uniquement (non cliquable)
+                                StatusPill(isOnline: vm.serverOnline),
                               ],
                             ),
                             const SizedBox(height: 20),
@@ -296,13 +257,13 @@ class _AuthScreenState extends State<AuthScreen> {
                                     )
                                   : Text(
                                       needsProfile
-                                          ? "Accéder à l'assistant"
+                                          ? 'Continuer'
                                           : (_isRegister ? 'Créer mon compte' : 'Se connecter'),
                                       style: const TextStyle(fontWeight: FontWeight.w600),
                                     ),
                             ),
 
-                            if (!needsProfile) ...[
+                            if (!needsProfile && vm.serverOnline) ...[
                               const Padding(
                                 padding: EdgeInsets.symmetric(vertical: 14),
                                 child: Row(
@@ -317,15 +278,9 @@ class _AuthScreenState extends State<AuthScreen> {
                                 ),
                               ),
                               OutlinedButton.icon(
-                                onPressed: (vm.loading || !vm.serverOnline)
-                                    ? null
-                                    : () => vm.signInWithGoogle(),
+                                onPressed: vm.loading ? null : () => vm.signInWithGoogle(),
                                 icon: const Icon(Icons.g_mobiledata, size: 26),
-                                label: Text(
-                                  vm.serverOnline
-                                      ? 'Continuer avec Google'
-                                      : 'Google (nécessite connexion serveur)',
-                                ),
+                                label: const Text('Continuer avec Google'),
                                 style: OutlinedButton.styleFrom(
                                   padding: const EdgeInsets.symmetric(vertical: 12),
                                   shape: RoundedRectangleBorder(
@@ -337,7 +292,7 @@ class _AuthScreenState extends State<AuthScreen> {
 
                             const SizedBox(height: 14),
                             const Text(
-                              'Fonctionne en ligne (IA Gemini/Ollama) et 100 % hors ligne sur votre téléphone grâce à la base juridique embarquée.',
+                              'Information juridique générale sur le droit du numérique au Bénin.',
                               textAlign: TextAlign.center,
                               style: TextStyle(fontSize: 11, color: Colors.grey),
                             ),

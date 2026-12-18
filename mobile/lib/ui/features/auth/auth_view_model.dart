@@ -23,14 +23,10 @@ class AuthViewModel extends ChangeNotifier {
   String? _error;
   String? get error => _error;
 
-  String _apiUrl = 'http://10.0.2.2:8000';
-  String get apiUrl => _apiUrl;
-
   Future<void> init() async {
     _initializing = true;
     notifyListeners();
     try {
-      _apiUrl = await _repository.loadApiUrl();
       _session = await _repository.restoreSession();
       _serverOnline = await _repository.checkServerOnline();
     } finally {
@@ -40,13 +36,6 @@ class AuthViewModel extends ChangeNotifier {
   }
 
   Future<void> refreshServerStatus() async {
-    _serverOnline = await _repository.checkServerOnline();
-    notifyListeners();
-  }
-
-  Future<void> setApiUrl(String url) async {
-    await _repository.saveApiUrl(url);
-    _apiUrl = url.trim();
     _serverOnline = await _repository.checkServerOnline();
     notifyListeners();
   }

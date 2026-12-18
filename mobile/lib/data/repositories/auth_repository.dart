@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:google_sign_in/google_sign_in.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/app_models.dart';
 import '../services/api_service.dart';
@@ -17,23 +16,6 @@ class AuthRepository {
 
   final ApiService _api;
   final OfflineAuthService _offlineAuth;
-  static const _apiUrlKey = 'codenumbj_api_url';
-
-  Future<String> loadApiUrl() async {
-    final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString(_apiUrlKey);
-    if (saved != null && saved.isNotEmpty) {
-      _api.setBaseUrl(saved);
-      return saved;
-    }
-    return _api.baseUrl;
-  }
-
-  Future<void> saveApiUrl(String url) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_apiUrlKey, url.trim());
-    _api.setBaseUrl(url);
-  }
 
   Future<AuthSession?> restoreSession() => _offlineAuth.loadSession();
 

@@ -36,27 +36,32 @@ class ChatRepository {
   Future<void> warmupOffline() => _offlineRag.ensureLoaded();
   int get offlineChunkCount => _offlineRag.chunkCount;
 
-  Future<List<ChatMessage>> loadHistory(String userId) async {
+  Future<List<ConversationThread>> loadThreads(String userId) async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString('codenumbj_history_$userId');
+    final raw = prefs.getString('codenumbj_threads_$userId');
     if (raw == null || raw.isEmpty) return [];
     try {
-      return (jsonDecode(raw) as List<dynamic>)
-          .map((e) => ChatMessage.fromJson(e as Map<String, dynamic>))
+      final list = (jsonDecode(raw) as List<dynamic>)
+          .map((e) => ConversationThread.fromJson(e as Map<String, dynamic>))
           .toList();
+      list.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      return list;
     } catch (_) {
       return [];
     }
   }
 
-  Future<void> saveHistory(String userId, List<ChatMessage> messages) async {
+  Future<void> saveThreads(String userId, List<ConversationThread> threads) async {
     final prefs = await SharedPreferences.getInstance();
-    final trimmed = messages.length > 40 ? messages.sublist(messages.length - 40) : messages;
+    final trimmed = threads.length > 30 ? threads.sublist(0, 30) : threads;
     await prefs.setString(
-      'codenumbj_history_$userId',
-      jsonEncode(trimmed.map((m) => m.toJson()).toList()),
+      'codenumbj_threads_$userId',
+      jsonEncode(trimmed.map((t) => t.toJson()).toList()),
     );
   }
+
+  Future<List<SourceItem>> getArticlesForLaw(String loi) =>
+      _offlineRag.getArticlesForLaw(loi);
 
   Stream<ChatStreamEvent> ask({
     required String question,
