@@ -1,0 +1,4 @@
+# Dépendance optionnelle pour l'inférence GGUF 100% embarquée sans Ollama :
+# Sous Windows sans compilateur C++, utilisez les wheels précompilées CPU :
+# pip install llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+llama-cpp-python>=0.3.0

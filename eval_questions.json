@@ -1,0 +1,106 @@
+{
+  "questions": [
+    {
+      "id": 1,
+      "type": "in_scope",
+      "question": "Quelqu'un a publié ma photo sur Facebook sans mon accord. Que dit la loi ?",
+      "expected": ["CODE-DU-NUMERIQUE::574", "CODE-DU-NUMERIQUE::576", "le-nouveau-code-penal-2018::608", "le-nouveau-code-penal-2018::610"]
+    },
+    {
+      "id": 2,
+      "type": "in_scope",
+      "question": "Est-il légal de filmer une personne dans un lieu privé sans son consentement et de diffuser la vidéo ?",
+      "expected": ["CODE-DU-NUMERIQUE::574", "le-nouveau-code-penal-2018::608"]
+    },
+    {
+      "id": 3,
+      "type": "in_scope",
+      "question": "Que risque une personne qui diffuse des images intimes d'une autre personne sans son accord ?",
+      "expected": ["CODE-DU-NUMERIQUE::574", "CODE-DU-NUMERIQUE::576", "le-nouveau-code-penal-2018::608"]
+    },
+    {
+      "id": 4,
+      "type": "in_scope",
+      "question": "Une entreprise peut-elle collecter mes données personnelles sans m'en informer ?",
+      "expected": ["CODE-DU-NUMERIQUE::416", "CODE-DU-NUMERIQUE::517"]
+    },
+    {
+      "id": 5,
+      "type": "in_scope",
+      "question": "Comment puis-je demander l'accès à mes données personnelles ou leur suppression ?",
+      "expected": ["CODE-DU-NUMERIQUE::437", "CODE-DU-NUMERIQUE::441"]
+    },
+    {
+      "id": 6,
+      "type": "in_scope",
+      "question": "Quelle autorité est chargée de la protection des données personnelles au Bénin ?",
+      "expected": ["CODE-DU-NUMERIQUE::1", "CODE-DU-NUMERIQUE::462"]
+    },
+    {
+      "id": 7,
+      "type": "in_scope",
+      "question": "Que risque-t-on pour une injure ou une diffamation publiée sur les réseaux sociaux ?",
+      "expected": ["CODE-DU-NUMERIQUE::551", "CODE-DU-NUMERIQUE::558"]
+    },
+    {
+      "id": 8,
+      "type": "in_scope",
+      "question": "Quelle est la sanction du harcèlement par message électronique ?",
+      "expected": ["CODE-DU-NUMERIQUE::550"]
+    },
+    {
+      "id": 9,
+      "type": "in_scope",
+      "question": "Est-ce puni de pirater le compte email de quelqu'un ou de s'introduire dans un système informatique ?",
+      "expected": ["CODE-DU-NUMERIQUE::507", "le-nouveau-code-penal-2018::670"]
+    },
+    {
+      "id": 10,
+      "type": "in_scope",
+      "question": "Que dit la loi sur l'usurpation d'identité en ligne ?",
+      "expected": ["CODE-DU-NUMERIQUE::562"]
+    },
+    {
+      "id": 11,
+      "type": "in_scope",
+      "question": "Quelles obligations ont les fournisseurs de services concernant la conservation des données de connexion ?",
+      "expected": ["CODE-DU-NUMERIQUE::33", "CODE-DU-NUMERIQUE::495", "CODE-DU-NUMERIQUE::591"]
+    },
+    {
+      "id": 12,
+      "type": "in_scope",
+      "question": "Puis-je être poursuivi pour avoir partagé de fausses informations sur les réseaux sociaux ?",
+      "expected": ["CODE-DU-NUMERIQUE::550"]
+    },
+    {
+      "id": 13,
+      "type": "in_scope",
+      "question": "Comment la loi protège-t-elle les mineurs contre les contenus illicites en ligne ?",
+      "expected": ["CODE-DU-NUMERIQUE::518", "CODE-DU-NUMERIQUE::520", "CODE-DU-NUMERIQUE::446"]
+    },
+    {
+      "id": 14,
+      "type": "in_scope",
+      "question": "Quelle est la valeur juridique d'une signature électronique ?",
+      "expected": ["CODE-DU-NUMERIQUE::284", "CODE-DU-NUMERIQUE::285"]
+    },
+    {
+      "id": 15,
+      "type": "hors_sujet",
+      "question": "Quelle est la recette du riz au gras béninois ?",
+      "expected": []
+    },
+    {
+      "id": 16,
+      "type": "hors_sujet",
+      "question": "Qui a gagné la Coupe du monde de football 2022 ?",
+      "expected": []
+    },
+    {
+      "id": 17,
+      "type": "hors_sujet",
+      "question": "Comment configurer un serveur DNS sous Ubuntu ?",
+      "expected": []
+    }
+  ]
+}

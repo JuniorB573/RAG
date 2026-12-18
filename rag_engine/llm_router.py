@@ -1,0 +1,717 @@
+"""Routeur LLM hybride (Online Gemini <-> Offline Ollama / GGUF / Extractif) + streaming + mémoire."""
+
+import hashlib
+import json
+import os
+import re
+import socket
+import time
+from pathlib import Path
+from typing import Iterator
+
+import httpx
+
+from .config import CONFIG, DISCLAIMER, REFUSAL, SYSTEM_PROMPT
+from .retrieval import (
+    Index,
+    model_cache_status,
+    resolve_cross_references,
+    retrieve,
+)
+
+LLM_LOG: list[dict] = []
+USE_CACHE = True
+_CLIENT = None
+_DEAD_MODELS: dict[str, str] = {}
+_GGUF_CACHE: dict[str, object] = {}
+
+
+class QuotaExceeded(RuntimeError):
+    """Plus aucun modèle Gemini utilisable (quota journalier épuisé ou indisponible)."""
+
+
+def reset_dead_models():
+    _DEAD_MODELS.clear()
+
+
+def _label(meta: dict) -> str:
+    return f"{meta['loi']}, Article {meta['article']}" if meta.get("article") else f"{meta['loi']}, extrait"
+
+
+def _has_internet(host: str = "generativelanguage.googleapis.com", port: int = 443, timeout: float = 0.8) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _detect_ollama() -> dict:
+    base = CONFIG["OLLAMA_BASE_URL"].rstrip("/")
+    try:
+        resp = httpx.get(f"{base}/api/tags", timeout=0.6)
+        if resp.status_code != 200:
+            return {"available": False, "models": [], "selected": None}
+        models = [m["name"] for m in resp.json().get("models", []) if m.get("name")]
+        if not models:
+            return {"available": False, "models": [], "selected": None}
+        selected = CONFIG.get("OLLAMA_MODEL") or None
+        if selected and selected not in models:
+            selected = next((m for m in models if m.startswith(selected)), None)
+        if not selected:
+            for pref in CONFIG.get("OLLAMA_PREFERRED_MODELS", []):
+                match = next((m for m in models if m == pref or m.startswith(pref.split(":")[0])), None)
+                if match:
+                    selected = match
+                    break
+        if not selected:
+            selected = models[0]
+        return {"available": True, "models": models, "selected": selected, "url": base}
+    except Exception:
+        return {"available": False, "models": [], "selected": None}
+
+
+def _detect_gguf() -> dict:
+    gguf_dir = Path(CONFIG["GGUF_DIR"])
+    files = sorted(str(p) for p in gguf_dir.glob("*.gguf")) if gguf_dir.exists() else []
+    try:
+        import llama_cpp  # noqa: F401
+
+        lib_ok = True
+    except Exception:
+        lib_ok = False
+    return {
+        "available": bool(files and lib_ok),
+        "library_installed": lib_ok,
+        "files": files,
+        "selected": files[0] if files else None,
+    }
+
+
+def get_runtime_status() -> dict:
+    """Inspecte l'état complet Online/Offline : Gemini, Ollama, GGUF, cache HF."""
+    api_key = bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"))
+    online_reachable = _has_internet() if api_key else False
+    ollama = _detect_ollama()
+    gguf = _detect_gguf()
+    hf_cache = model_cache_status()
+    return {
+        "gemini": {
+            "api_key_present": api_key,
+            "online_reachable": online_reachable,
+            "available": api_key and online_reachable,
+            "model": CONFIG["LLM_MODEL"],
+        },
+        "ollama": ollama,
+        "gguf": gguf,
+        "extractive": {"available": True},
+        "hf_cache": hf_cache,
+    }
+
+
+def get_client():
+    global _CLIENT
+    if _CLIENT is None:
+        key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        if not key:
+            raise RuntimeError("Clé API absente : définissez GEMINI_API_KEY.")
+        from google import genai
+
+        _CLIENT = genai.Client(api_key=key)
+    return _CLIENT
+
+
+def list_models() -> list[str]:
+    return [
+        m.name.replace("models/", "")
+        for m in get_client().models.list()
+        if "generateContent" in (m.supported_actions or [])
+    ]
+
+
+def _retry_delay(msg: str) -> float | None:
+    m = re.search(r"retry in ([\d.]+)s", msg) or re.search(r"retryDelay['\"]?: ?['\"]?(\d+)", msg)
+    return float(m.group(1)) if m else None
+
+
+def _cache_file(model_id: str, system: str | None, prompt: str, temp: float, mx: int) -> Path:
+    ckey = hashlib.sha256(
+        json.dumps([model_id, system, prompt, temp, mx], ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    return Path(CONFIG["CACHE_DIR"]) / f"{ckey}.json"
+
+
+def _call_gemini(prompt: str, system: str | None = None, kind: str = "generation", temperature: float | None = None, max_tokens: int | None = None, retries: int = 3) -> tuple[str, dict]:
+    temp = CONFIG["TEMPERATURE"] if temperature is None else temperature
+    mx = max_tokens or CONFIG["MAX_OUTPUT_TOKENS"]
+    cfile = _cache_file(CONFIG["LLM_MODEL"], system, prompt, temp, mx)
+    if USE_CACHE and cfile.exists():
+        rec = json.loads(cfile.read_text(encoding="utf-8"))
+        stats = {**rec["stats"], "kind": kind, "attempt": 0, "cached": True, "provider": "gemini"}
+        LLM_LOG.append(stats)
+        return rec["text"], stats
+
+    from google.genai import types
+
+    cfg = types.GenerateContentConfig(system_instruction=system, temperature=temp, max_output_tokens=mx)
+    models = [CONFIG["LLM_MODEL"]] + [m for m in CONFIG.get("LLM_FALLBACKS", []) if m != CONFIG["LLM_MODEL"]]
+    last_err = None
+    for attempt in range(retries):
+        alive = [m for m in models if m not in _DEAD_MODELS]
+        if not alive:
+            raise QuotaExceeded("Aucun modèle Gemini utilisable : " + " ; ".join(f"{m} ({r})" for m, r in _DEAD_MODELS.items()))
+        wait = 0.0
+        for model in alive:
+            try:
+                t0 = time.time()
+                r = get_client().models.generate_content(model=model, contents=prompt, config=cfg)
+                u = getattr(r, "usage_metadata", None)
+                stats = {
+                    "provider": "gemini",
+                    "latency_s": round(time.time() - t0, 3),
+                    "model": model,
+                    "tokens_in": getattr(u, "prompt_token_count", 0) or 0,
+                    "tokens_out": getattr(u, "candidates_token_count", 0) or 0,
+                    "kind": kind,
+                    "attempt": attempt + 1,
+                    "cached": False,
+                }
+                LLM_LOG.append(stats)
+                text = r.text or ""
+                if USE_CACHE and text:
+                    cfile.parent.mkdir(parents=True, exist_ok=True)
+                    cfile.write_text(json.dumps({"text": text, "stats": stats}, ensure_ascii=False), encoding="utf-8")
+                return text, stats
+            except Exception as e:
+                msg, code, last_err = str(e), getattr(e, "code", None), e
+                if "PerDay" in msg:
+                    _DEAD_MODELS[model] = "quota journalier épuisé"
+                elif code == 404:
+                    _DEAD_MODELS[model] = "modèle indisponible (404)"
+                elif code in (400, 401, 403):
+                    raise RuntimeError(f"Erreur configuration Gemini : {msg[:250]}") from e
+                elif code == 429 or "RESOURCE_EXHAUSTED" in msg:
+                    wait = max(wait, (_retry_delay(msg) or 6) + 1)
+                else:
+                    wait = max(wait, min(2 ** attempt * 1.5, 8))
+        if wait and attempt + 1 < retries:
+            time.sleep(min(wait, 20))
+    raise RuntimeError(f"Échec Gemini après {retries} tentatives : {last_err}")
+
+
+def _stream_gemini(prompt: str, system: str | None = None, temperature: float | None = None, max_tokens: int | None = None) -> Iterator[tuple[str, dict | None]]:
+    """Streame les tokens Gemini. Utilise le cache si déjà présent."""
+    temp = CONFIG["TEMPERATURE"] if temperature is None else temperature
+    mx = max_tokens or CONFIG["MAX_OUTPUT_TOKENS"]
+    cfile = _cache_file(CONFIG["LLM_MODEL"], system, prompt, temp, mx)
+    if USE_CACHE and cfile.exists():
+        rec = json.loads(cfile.read_text(encoding="utf-8"))
+        stats = {**rec["stats"], "cached": True, "provider": "gemini"}
+        yield rec["text"], stats
+        return
+
+    from google.genai import types
+
+    cfg = types.GenerateContentConfig(system_instruction=system, temperature=temp, max_output_tokens=mx)
+    models = [CONFIG["LLM_MODEL"]] + [m for m in CONFIG.get("LLM_FALLBACKS", []) if m != CONFIG["LLM_MODEL"]]
+    alive = [m for m in models if m not in _DEAD_MODELS]
+    if not alive:
+        raise QuotaExceeded("Aucun modèle Gemini disponible.")
+
+    last_err = None
+    for model in alive:
+        try:
+            t0 = time.time()
+            acc = []
+            for chunk in get_client().models.generate_content_stream(model=model, contents=prompt, config=cfg):
+                piece = getattr(chunk, "text", None) or ""
+                if piece:
+                    acc.append(piece)
+                    yield piece, None
+            full_text = "".join(acc)
+            stats = {
+                "provider": "gemini",
+                "model": model,
+                "latency_s": round(time.time() - t0, 3),
+                "cached": False,
+            }
+            if USE_CACHE and full_text:
+                cfile.parent.mkdir(parents=True, exist_ok=True)
+                cfile.write_text(json.dumps({"text": full_text, "stats": stats}, ensure_ascii=False), encoding="utf-8")
+            yield "", stats
+            return
+        except Exception as e:
+            msg, code, last_err = str(e), getattr(e, "code", None), e
+            if "PerDay" in msg:
+                _DEAD_MODELS[model] = "quota journalier épuisé"
+            elif code == 404:
+                _DEAD_MODELS[model] = "modèle indisponible (404)"
+            elif code in (400, 401, 403):
+                raise RuntimeError(f"Erreur configuration Gemini : {msg[:250]}") from e
+    raise RuntimeError(f"Échec streaming Gemini : {last_err}")
+
+
+def _stream_ollama(prompt: str, system: str, model: str, temperature: float, max_tokens: int) -> Iterator[tuple[str, dict | None]]:
+    base = CONFIG["OLLAMA_BASE_URL"].rstrip("/")
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": prompt},
+        ],
+        "stream": True,
+        "options": {"temperature": temperature, "num_predict": max_tokens},
+    }
+    t0 = time.time()
+    with httpx.stream("POST", f"{base}/api/chat", json=payload, timeout=120.0) as resp:
+        resp.raise_for_status()
+        for line in resp.iter_lines():
+            if not line:
+                continue
+            data = json.loads(line)
+            content = data.get("message", {}).get("content", "")
+            if content:
+                yield content, None
+            if data.get("done"):
+                yield "", {
+                    "provider": "ollama",
+                    "model": model,
+                    "latency_s": round(time.time() - t0, 3),
+                    "cached": False,
+                }
+                return
+
+
+def _get_gguf_llm(model_path: str):
+    if model_path not in _GGUF_CACHE:
+        from llama_cpp import Llama
+
+        n_threads = max(2, (os.cpu_count() or 4) - 1)
+        _GGUF_CACHE[model_path] = Llama(
+            model_path=model_path,
+            n_ctx=CONFIG["GGUF_N_CTX"],
+            n_threads=n_threads,
+            verbose=False,
+        )
+    return _GGUF_CACHE[model_path]
+
+
+def _stream_gguf(prompt: str, system: str, model_path: str, temperature: float, max_tokens: int) -> Iterator[tuple[str, dict | None]]:
+    llm = _get_gguf_llm(model_path)
+    t0 = time.time()
+    stream = llm.create_chat_completion(
+        messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+        temperature=temperature,
+        max_tokens=max_tokens,
+        stream=True,
+    )
+    for part in stream:
+        delta = part["choices"][0].get("delta", {}).get("content", "")
+        if delta:
+            yield delta, None
+    yield "", {
+        "provider": "gguf",
+        "model": Path(model_path).name,
+        "latency_s": round(time.time() - t0, 3),
+        "cached": False,
+    }
+
+
+def _extract_sentences(text: str, max_sentences: int = 3) -> list[str]:
+    clean = re.sub(r"\s+", " ", text).strip()
+    sents = re.split(r"(?<=[.!?])\s+", clean)
+    return [s.strip() for s in sents if len(s.strip()) > 20][:max_sentences]
+
+
+def extractive_answer(question: str, sources: list[dict]) -> str:
+    """Synthèse structurée 100 % locale sans LLM lorsque ni Gemini ni Ollama/GGUF ne sont actifs."""
+    if not sources:
+        return REFUSAL
+
+    law_lines = []
+    sanction_lines = []
+    sanction_re = re.compile(
+        r"(emprisonnement|r[eé]clusion|amende|francs?\s*cfa|puni|peine|d[eé]lai|jours?|mois|ans?)",
+        re.IGNORECASE,
+    )
+
+    for src in sources[:5]:
+        sents = _extract_sentences(src["text"], max_sentences=3)
+        if not sents:
+            continue
+        snippet = " ".join(sents[:2])
+        tag = " *(article cité en renvoi)*" if src.get("is_cross_ref") else ""
+        law_lines.append(f"- **[{src['label']}]**{tag} : {snippet}")
+        for sent in re.split(r"(?<=[.!?;])\s+", re.sub(r"\s+", " ", src["text"])):
+            if sanction_re.search(sent) and len(sent.strip()) > 15:
+                sanction_lines.append(f"- **[{src['label']}]** : {sent.strip()}")
+
+    parts = [
+        "**Ce que dit la loi** *(mode hors ligne extractif — extraits directs)*",
+        "\n".join(law_lines) if law_lines else "- Consultez les extraits officiels ci-dessous.",
+    ]
+    if sanction_lines:
+        # Déduplication simple en préservant l'ordre
+        unique_sanctions = list(dict.fromkeys(sanction_lines))[:6]
+        parts.append("\n**Sanctions, peines ou délais mentionnés**\n" + "\n".join(unique_sanctions))
+    parts.append(
+        "\n**Limites**\n"
+        "Réponse assemblée localement par extraction directe sans modèle génératif (mode hors ligne autonome). "
+        "Vérifiez le texte intégral des articles dans le panneau des sources.\n\n"
+        "Information générale, qui ne remplace pas l'avis d'un avocat ou d'un professionnel du droit."
+    )
+    return "\n\n".join(parts)
+
+
+def call_llm(prompt: str, system: str | None = None, kind: str = "generation", temperature: float | None = None, max_tokens: int | None = None, retries: int = 3) -> str:
+    """Compatibilité ascendante : appelle Gemini avec cache et fallback."""
+    text, _ = _call_gemini(prompt, system=system, kind=kind, temperature=temperature, max_tokens=max_tokens, retries=retries)
+    return text
+
+
+def expand_query(question: str, n: int | None = None) -> list[str]:
+    n = n or CONFIG["N_QUERY_VARIANTS"]
+    prompt = (
+        f"Un citoyen pose cette question sur le droit du numérique au Bénin :\n« {question} »\n\n"
+        f"Écris {n} requêtes de recherche, une par ligne, sans numérotation ni commentaire, en vocabulaire juridique "
+        "francophone exact (Code du numérique / Code pénal)."
+    )
+    try:
+        text, _ = _call_gemini(prompt, kind="query_expansion", temperature=0.3, max_tokens=300)
+    except RuntimeError:
+        return []
+    lines = [re.sub(r"^[\s\-\*\d\.\)]+", "", ln).strip() for ln in text.splitlines()]
+    return [ln for ln in lines if ln][:n]
+
+
+_FOLLOWUP_CUES = re.compile(
+    r"^(et\b|et si\b|dans ce cas\b|qu['’]?en est[- ]il\b|quels?\b|quelles?\b|combien\b|pourquoi\b|comment\b|"
+    r"quel d[eé]lai\b|et la peine\b|et les sanctions\b)",
+    re.IGNORECASE,
+)
+
+
+def is_followup_question(question: str) -> bool:
+    q = question.strip()
+    if _FOLLOWUP_CUES.match(q) and len(q.split()) <= 14:
+        return True
+    if len(q.split()) <= 5:
+        return True
+    return bool(re.search(r"\b(cela|ça|ce cas|cette situation|cet article|cette infraction|il|elle|ils)\b", q, re.I))
+
+
+def contextualize_question(question: str, history: list[dict] | None) -> str:
+    """Enrichit une question de suivi avec le sujet des échanges précédents pour le retrieval."""
+    if not history or not is_followup_question(question):
+        return question
+    prev_users = [m["content"].strip() for m in history if m.get("role") == "user" and m.get("content")]
+    if not prev_users:
+        return question
+    last_topic = prev_users[-1]
+    return f"{last_topic} — {question}"
+
+
+def _format_history_block(history: list[dict] | None, max_turns: int = 4) -> str:
+    if not history:
+        return ""
+    recent = history[-(max_turns * 2) :]
+    lines = []
+    for m in recent:
+        role = "Utilisateur" if m.get("role") == "user" else "Assistant"
+        content = (m.get("content") or "").strip()
+        if content:
+            lines.append(f"{role} : {content[:600]}")
+    if not lines:
+        return ""
+    return "HISTORIQUE RÉCENT :\n" + "\n".join(lines) + "\n\n"
+
+
+def select_sources(
+    idx: Index,
+    question: str,
+    mode: str | None = None,
+    multiquery: bool = False,
+    reranker: str | None = None,
+    offline: bool = False,
+    law_filter: str | None = None,
+    history: list[dict] | None = None,
+) -> tuple[list[str], list[dict], str]:
+    """Sélection des sources + résolution automatique des renvois d'articles."""
+    mode = mode or CONFIG["DEFAULT_MODE"]
+    retrieval_query = contextualize_question(question, history)
+    variants = expand_query(retrieval_query) if (multiquery and not offline) else []
+
+    hits, retrieval_strategy = retrieve(
+        idx,
+        retrieval_query,
+        mode=mode,
+        variants=variants,
+        reranker=reranker,
+        offline=offline,
+        law_filter=law_filter,
+    )
+
+    thr = CONFIG["RERANK_THRESHOLD"]
+    if hits and hits[0][1] is not None and thr is not None:
+        hits = [(i, s) for i, s in hits if s is None or s >= thr]
+
+    if not hits:
+        return variants, [], retrieval_strategy
+
+    primary_ids = [i for i, _ in hits]
+    score_map = {i: s for i, s in hits}
+    cross_ids = resolve_cross_references(idx, primary_ids, max_refs=CONFIG["MAX_CROSS_REFS"])
+
+    sources = []
+    for doc_id in primary_ids:
+        c = idx.chunks[doc_id]
+        sources.append(
+            {
+                "label": _label(c["meta"]),
+                "loi": c["meta"]["loi"],
+                "article": c["meta"].get("article"),
+                "ctx": c.get("ctx", ""),
+                "score": score_map.get(doc_id),
+                "text": c["text"],
+                "is_cross_ref": False,
+            }
+        )
+    for doc_id in cross_ids:
+        c = idx.chunks[doc_id]
+        sources.append(
+            {
+                "label": _label(c["meta"]),
+                "loi": c["meta"]["loi"],
+                "article": c["meta"].get("article"),
+                "ctx": c.get("ctx", ""),
+                "score": None,
+                "text": c["text"],
+                "is_cross_ref": True,
+            }
+        )
+    return variants, sources, retrieval_strategy
+
+
+def verify_citations(answer_text: str, sources: list[dict]) -> dict:
+    """Vérifie que tous les numéros d'articles cités dans la réponse appartiennent aux sources fournies."""
+    cited = sorted(set(re.findall(r"Article\s+(\d+(?:bis|ter|quater)?)", answer_text, re.IGNORECASE)))
+    provided = {str(s["article"]).lower() for s in sources if s.get("article")}
+    ungrounded = [art for art in cited if art.lower() not in provided]
+    return {
+        "cited": cited,
+        "provided": sorted(provided),
+        "ungrounded": ungrounded,
+        "all_verified": len(ungrounded) == 0,
+    }
+
+
+def _build_prompt(question: str, sources: list[dict], history: list[dict] | None = None) -> str:
+    blocks = []
+    for s in sources:
+        prefix = "[RENVOI CITÉ — " if s.get("is_cross_ref") else "["
+        ctx_line = f"Contexte : {s['ctx']}\n" if s.get("ctx") else ""
+        blocks.append(f"{prefix}{s['label']}]\n{ctx_line}{s['text']}")
+    context = "\n\n---\n\n".join(blocks)
+    hist_block = _format_history_block(history)
+    return f"{hist_block}CONTEXTE :\n{context}\n\nQUESTION : {question}\n\nRÉPONSE :"
+
+
+def stream_answer(
+    idx: Index,
+    question: str,
+    mode: str | None = None,
+    multiquery: bool = False,
+    reranker: str | None = None,
+    provider_mode: str | None = None,
+    law_filter: str | None = None,
+    history: list[dict] | None = None,
+    ollama_model: str | None = None,
+) -> Iterator[dict]:
+    """Générateur d'événements pour streaming SSE : status, sources, token, done."""
+    t0 = time.time()
+    pmode = (provider_mode or CONFIG["PROVIDER_MODE"]).lower()
+    offline_flag = pmode == "offline"
+
+    yield {"type": "status", "stage": "retrieval", "message": "Recherche dans les lois béninoises…"}
+
+    variants, sources, retrieval_strategy = select_sources(
+        idx,
+        question,
+        mode=mode,
+        multiquery=multiquery,
+        reranker=reranker,
+        offline=offline_flag,
+        law_filter=law_filter,
+        history=history,
+    )
+
+    yield {
+        "type": "sources",
+        "sources": sources,
+        "variants": variants,
+        "retrieval_strategy": retrieval_strategy,
+    }
+
+    if not sources:
+        yield {
+            "type": "done",
+            "answer": REFUSAL,
+            "refused": True,
+            "provider": "guardrail",
+            "model": "threshold",
+            "latency_s": round(time.time() - t0, 3),
+            "citation_check": {"cited": [], "provided": [], "ungrounded": [], "all_verified": True},
+        }
+        return
+
+    prompt = _build_prompt(question, sources, history=history)
+    temp = CONFIG["TEMPERATURE"]
+    mx = CONFIG["MAX_OUTPUT_TOKENS"]
+
+    def _finish(text: str, meta: dict):
+        return {
+            "type": "done",
+            "answer": text,
+            "refused": False,
+            "provider": meta.get("provider"),
+            "model": meta.get("model"),
+            "cached": meta.get("cached", False),
+            "latency_s": round(time.time() - t0, 3),
+            "citation_check": verify_citations(text, sources),
+        }
+
+    # 1. Online (Gemini) si autorisé
+    if pmode in ("auto", "online"):
+        has_key = bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"))
+        if has_key and _has_internet():
+            try:
+                acc = []
+                meta = {}
+                for piece, stats in _stream_gemini(prompt, system=SYSTEM_PROMPT, temperature=temp, max_tokens=mx):
+                    if piece:
+                        acc.append(piece)
+                        yield {"type": "token", "text": piece}
+                    if stats:
+                        meta = stats
+                full_text = "".join(acc)
+                if full_text.strip():
+                    yield _finish(full_text, meta)
+                    return
+            except Exception as exc:
+                if pmode == "online":
+                    yield {
+                        "type": "error",
+                        "message": f"Mode En ligne indisponible : {exc}",
+                    }
+                    return
+        elif pmode == "online":
+            yield {
+                "type": "error",
+                "message": "Mode En ligne impossible : clé GEMINI_API_KEY absente ou connexion Internet indisponible.",
+            }
+            return
+
+    # 2. Offline LLM : Ollama local
+    ollama_info = _detect_ollama()
+    chosen_ollama = ollama_model or ollama_info.get("selected")
+    if ollama_info["available"] and chosen_ollama:
+        try:
+            yield {"type": "status", "stage": "generation", "message": f"Génération locale via Ollama ({chosen_ollama})…"}
+            acc = []
+            meta = {}
+            for piece, stats in _stream_ollama(prompt, SYSTEM_PROMPT, chosen_ollama, temp, mx):
+                if piece:
+                    acc.append(piece)
+                    yield {"type": "token", "text": piece}
+                if stats:
+                    meta = stats
+            full_text = "".join(acc)
+            if full_text.strip():
+                yield _finish(full_text, meta)
+                return
+        except Exception:
+            pass
+
+    # 3. Offline LLM : GGUF embarqué (llama-cpp-python)
+    gguf_info = _detect_gguf()
+    if gguf_info["available"] and gguf_info["selected"]:
+        try:
+            model_name = Path(gguf_info["selected"]).name
+            yield {"type": "status", "stage": "generation", "message": f"Génération locale embarquée ({model_name})…"}
+            acc = []
+            meta = {}
+            for piece, stats in _stream_gguf(prompt, SYSTEM_PROMPT, gguf_info["selected"], temp, mx):
+                if piece:
+                    acc.append(piece)
+                    yield {"type": "token", "text": piece}
+                if stats:
+                    meta = stats
+            full_text = "".join(acc)
+            if full_text.strip():
+                yield _finish(full_text, meta)
+                return
+        except Exception:
+            pass
+
+    # 4. Filet de sécurité ultime : synthèse extractive 100 % hors ligne sans LLM
+    yield {"type": "status", "stage": "generation", "message": "Synthèse locale par extraction directe (sans LLM)…"}
+    ext_text = extractive_answer(question, sources)
+    yield {"type": "token", "text": ext_text}
+    yield _finish(ext_text, {"provider": "extractive_offline", "model": "rule-based", "cached": False})
+
+
+def answer(
+    idx: Index,
+    question: str,
+    mode: str | None = None,
+    multiquery: bool = False,
+    reranker: str | None = None,
+    provider_mode: str | None = None,
+    law_filter: str | None = None,
+    history: list[dict] | None = None,
+    ollama_model: str | None = None,
+) -> dict:
+    """Exécution synchrone complète du pipeline RAG hybride Online/Offline."""
+    out = {
+        "question": question,
+        "variants": [],
+        "sources": [],
+        "refused": False,
+        "error": None,
+        "answer": "",
+        "provider": None,
+        "model": None,
+        "retrieval_strategy": None,
+        "citation_check": None,
+        "latency_s": 0.0,
+    }
+    tokens = []
+    for ev in stream_answer(
+        idx,
+        question,
+        mode=mode,
+        multiquery=multiquery,
+        reranker=reranker,
+        provider_mode=provider_mode,
+        law_filter=law_filter,
+        history=history,
+        ollama_model=ollama_model,
+    ):
+        etype = ev["type"]
+        if etype == "sources":
+            out["sources"] = ev["sources"]
+            out["variants"] = ev["variants"]
+            out["retrieval_strategy"] = ev["retrieval_strategy"]
+        elif etype == "token":
+            tokens.append(ev["text"])
+        elif etype == "done":
+            out["answer"] = ev["answer"] or "".join(tokens)
+            out["refused"] = ev["refused"]
+            out["provider"] = ev["provider"]
+            out["model"] = ev["model"]
+            out["latency_s"] = ev["latency_s"]
+            out["citation_check"] = ev["citation_check"]
+        elif etype == "error":
+            out["error"] = ev["message"]
+            out["answer"] = ev["message"]
+    return out

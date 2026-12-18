@@ -1,0 +1,24 @@
+# Environnements Python & Node
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+web/.next/
+web/out/
+
+# Secrets & Bases locales sensibles
+.env
+web/.env.local
+.auth_secret
+users.db
+llm_cache/
+
+# Modèles GGUF volumineux locaux
+models/*.gguf
+
+# Build artefacts mobiles (on garde éventuellement l'APK release dans releases/ si souhaité)
+mobile/build/
+mobile/.dart_tool/
+mobile/android/.gradle/
+mobile/android/local.properties

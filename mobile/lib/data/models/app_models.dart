@@ -1,0 +1,194 @@
+enum ProviderMode { auto, online, offline }
+
+class UserProfile {
+  const UserProfile({
+    required this.id,
+    required this.email,
+    required this.nom,
+    required this.prenom,
+    required this.dateNaissance,
+    required this.authProvider,
+    required this.profileComplete,
+    this.pendingSync = false,
+  });
+
+  final String id;
+  final String email;
+  final String nom;
+  final String prenom;
+  final String dateNaissance;
+  final String authProvider;
+  final bool profileComplete;
+  final bool pendingSync;
+
+  factory UserProfile.fromJson(Map<String, dynamic> json) {
+    final nom = (json['nom'] ?? '').toString();
+    final prenom = (json['prenom'] ?? '').toString();
+    final dob = (json['date_naissance'] ?? '').toString();
+    return UserProfile(
+      id: (json['id'] ?? '').toString(),
+      email: (json['email'] ?? '').toString(),
+      nom: nom,
+      prenom: prenom,
+      dateNaissance: dob,
+      authProvider: (json['auth_provider'] ?? 'local').toString(),
+      profileComplete: json['profile_complete'] == true ||
+          (nom.isNotEmpty && prenom.isNotEmpty && dob.isNotEmpty),
+      pendingSync: json['pending_sync'] == true,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'email': email,
+        'nom': nom,
+        'prenom': prenom,
+        'date_naissance': dateNaissance,
+        'auth_provider': authProvider,
+        'profile_complete': profileComplete,
+        'pending_sync': pendingSync,
+      };
+}
+
+class AuthSession {
+  const AuthSession({required this.token, required this.user});
+
+  final String token;
+  final UserProfile user;
+
+  factory AuthSession.fromJson(Map<String, dynamic> json) => AuthSession(
+        token: (json['token'] ?? '').toString(),
+        user: UserProfile.fromJson(json['user'] as Map<String, dynamic>),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'token': token,
+        'user': user.toJson(),
+      };
+}
+
+class SourceItem {
+  const SourceItem({
+    required this.label,
+    required this.loi,
+    required this.text,
+    this.article,
+    this.ctx = '',
+    this.score,
+    this.isCrossRef = false,
+  });
+
+  final String label;
+  final String loi;
+  final String? article;
+  final String ctx;
+  final double? score;
+  final String text;
+  final bool isCrossRef;
+
+  factory SourceItem.fromJson(Map<String, dynamic> json) => SourceItem(
+        label: (json['label'] ?? '').toString(),
+        loi: (json['loi'] ?? '').toString(),
+        article: json['article']?.toString(),
+        ctx: (json['ctx'] ?? '').toString(),
+        score: json['score'] is num ? (json['score'] as num).toDouble() : null,
+        text: (json['text'] ?? '').toString(),
+        isCrossRef: json['is_cross_ref'] == true,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'label': label,
+        'loi': loi,
+        'article': article,
+        'ctx': ctx,
+        'score': score,
+        'text': text,
+        'is_cross_ref': isCrossRef,
+      };
+}
+
+class ChatMessage {
+  const ChatMessage({
+    required this.id,
+    required this.role,
+    required this.content,
+    this.sources = const [],
+    this.provider,
+    this.model,
+    this.latencyS,
+    this.refused = false,
+  });
+
+  final String id;
+  final String role;
+  final String content;
+  final List<SourceItem> sources;
+  final String? provider;
+  final String? model;
+  final double? latencyS;
+  final bool refused;
+
+  ChatMessage copyWith({
+    String? content,
+    List<SourceItem>? sources,
+    String? provider,
+    String? model,
+    double? latencyS,
+    bool? refused,
+  }) {
+    return ChatMessage(
+      id: id,
+      role: role,
+      content: content ?? this.content,
+      sources: sources ?? this.sources,
+      provider: provider ?? this.provider,
+      model: model ?? this.model,
+      latencyS: latencyS ?? this.latencyS,
+      refused: refused ?? this.refused,
+    );
+  }
+
+  factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
+        id: (json['id'] ?? '').toString(),
+        role: (json['role'] ?? 'user').toString(),
+        content: (json['content'] ?? '').toString(),
+        sources: (json['sources'] as List<dynamic>? ?? [])
+            .map((e) => SourceItem.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        provider: json['provider']?.toString(),
+        model: json['model']?.toString(),
+        latencyS: json['latency_s'] is num
+            ? (json['latency_s'] as num).toDouble()
+            : null,
+        refused: json['refused'] == true,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'role': role,
+        'content': content,
+        'sources': sources.map((s) => s.toJson()).toList(),
+        'provider': provider,
+        'model': model,
+        'latency_s': latencyS,
+        'refused': refused,
+      };
+}
+
+class ChatResponsePayload {
+  const ChatResponsePayload({
+    required this.answer,
+    required this.sources,
+    required this.refused,
+    this.provider,
+    this.model,
+    this.latencyS = 0.0,
+  });
+
+  final String answer;
+  final List<SourceItem> sources;
+  final bool refused;
+  final String? provider;
+  final String? model;
+  final double latencyS;
+}

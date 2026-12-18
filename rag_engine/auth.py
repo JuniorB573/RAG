@@ -1,0 +1,286 @@
+"""Authentification locale (SQLite + PBKDF2 + JWT HS256) et vérification Google Sign-In."""
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import sqlite3
+import time
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+import httpx
+
+from .config import BASE_DIR
+
+DB_PATH = Path(os.getenv("AUTH_DB_PATH", str(BASE_DIR / "users.db")))
+SECRET_PATH = BASE_DIR / ".auth_secret"
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _get_secret() -> bytes:
+    env_secret = os.getenv("AUTH_SECRET")
+    if env_secret:
+        return env_secret.encode("utf-8")
+    if SECRET_PATH.exists():
+        return SECRET_PATH.read_text(encoding="utf-8").strip().encode("utf-8")
+    secret = secrets.token_hex(32)
+    SECRET_PATH.write_text(secret, encoding="utf-8")
+    return secret.encode("utf-8")
+
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(data: str) -> bytes:
+    pad = "=" * (-len(data) % 4)
+    return base64.urlsafe_b64decode(data + pad)
+
+
+def create_token(user_id: str, email: str, ttl_seconds: int = 60 * 60 * 24 * 30) -> str:
+    header = _b64url_encode(json.dumps({"alg": "HS256", "typ": "JWT"}).encode("utf-8"))
+    now = int(time.time())
+    payload = _b64url_encode(
+        json.dumps({"sub": user_id, "email": email, "iat": now, "exp": now + ttl_seconds}).encode("utf-8")
+    )
+    msg = f"{header}.{payload}".encode("ascii")
+    sig = _b64url_encode(hmac.new(_get_secret(), msg, hashlib.sha256).digest())
+    return f"{header}.{payload}.{sig}"
+
+
+def verify_token(token: str) -> dict | None:
+    try:
+        parts = token.split(".")
+        if len(parts) != 3:
+            return None
+        header, payload, sig = parts
+        msg = f"{header}.{payload}".encode("ascii")
+        expected = _b64url_encode(hmac.new(_get_secret(), msg, hashlib.sha256).digest())
+        if not hmac.compare_digest(sig, expected):
+            return None
+        data = json.loads(_b64url_decode(payload).decode("utf-8"))
+        if int(data.get("exp", 0)) < int(time.time()):
+            return None
+        return data
+    except Exception:
+        return None
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120_000)
+    return f"pbkdf2_sha256$120000${salt}${dk.hex()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        alg, iters, salt, hex_hash = stored.split("$")
+        if alg != "pbkdf2_sha256":
+            return False
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), int(iters))
+        return hmac.compare_digest(dk.hex(), hex_hash)
+    except Exception:
+        return False
+
+
+def validate_birth_date(value: str) -> str:
+    try:
+        parsed = date.fromisoformat(value.strip())
+    except ValueError as exc:
+        raise ValueError("Date de naissance invalide (format attendu : AAAA-MM-JJ).") from exc
+    today = date.today()
+    if parsed > today:
+        raise ValueError("La date de naissance ne peut pas être dans le futur.")
+    if parsed.year < 1900:
+        raise ValueError("Date de naissance trop ancienne.")
+    return parsed.isoformat()
+
+
+def _conn(db_path: Path | None = None) -> sqlite3.Connection:
+    path = db_path or DB_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(path))
+    con.row_factory = sqlite3.Row
+    con.execute(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY,
+            email TEXT UNIQUE NOT NULL,
+            password_hash TEXT,
+            nom TEXT NOT NULL DEFAULT '',
+            prenom TEXT NOT NULL DEFAULT '',
+            date_naissance TEXT NOT NULL DEFAULT '',
+            auth_provider TEXT NOT NULL DEFAULT 'local',
+            google_sub TEXT UNIQUE,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    return con
+
+
+def _row_to_user(row: sqlite3.Row) -> dict:
+    return {
+        "id": row["id"],
+        "email": row["email"],
+        "nom": row["nom"],
+        "prenom": row["prenom"],
+        "date_naissance": row["date_naissance"],
+        "auth_provider": row["auth_provider"],
+        "profile_complete": bool(row["nom"] and row["prenom"] and row["date_naissance"]),
+        "created_at": row["created_at"],
+    }
+
+
+def register_user(
+    email: str,
+    password: str,
+    nom: str,
+    prenom: str,
+    date_naissance: str,
+    db_path: Path | None = None,
+) -> dict:
+    email_clean = email.strip().lower()
+    if not EMAIL_RE.match(email_clean):
+        raise ValueError("Adresse email invalide.")
+    if len(password) < 6:
+        raise ValueError("Le mot de passe doit contenir au moins 6 caractères.")
+    nom_clean = nom.strip()
+    prenom_clean = prenom.strip()
+    if not nom_clean or not prenom_clean:
+        raise ValueError("Le nom et le prénom sont obligatoires.")
+    dob = validate_birth_date(date_naissance)
+
+    user_id = secrets.token_hex(16)
+    now = datetime.now(timezone.utc).isoformat()
+    pw_hash = hash_password(password)
+
+    with _conn(db_path) as con:
+        existing = con.execute("SELECT id FROM users WHERE email = ?", (email_clean,)).fetchone()
+        if existing:
+            raise ValueError("Un compte existe déjà avec cet email.")
+        con.execute(
+            """
+            INSERT INTO users (id, email, password_hash, nom, prenom, date_naissance, auth_provider, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'local', ?)
+            """,
+            (user_id, email_clean, pw_hash, nom_clean, prenom_clean, dob, now),
+        )
+        row = con.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    user = _row_to_user(row)
+    return {"token": create_token(user["id"], user["email"]), "user": user}
+
+
+def login_user(email: str, password: str, db_path: Path | None = None) -> dict:
+    email_clean = email.strip().lower()
+    with _conn(db_path) as con:
+        row = con.execute("SELECT * FROM users WHERE email = ?", (email_clean,)).fetchone()
+    if not row:
+        raise ValueError("Email ou mot de passe incorrect.")
+    if not row["password_hash"]:
+        raise ValueError("Ce compte utilise la connexion Google. Connectez-vous avec Google.")
+    if not verify_password(password, row["password_hash"]):
+        raise ValueError("Email ou mot de passe incorrect.")
+    user = _row_to_user(row)
+    return {"token": create_token(user["id"], user["email"]), "user": user}
+
+
+def verify_google_id_token(id_token: str) -> dict:
+    """Vérifie un ID Token Google via l'endpoint officiel oauth2.googleapis.com/tokeninfo."""
+    resp = httpx.get(
+        "https://oauth2.googleapis.com/tokeninfo",
+        params={"id_token": id_token},
+        timeout=8.0,
+    )
+    if resp.status_code != 200:
+        raise ValueError("Jeton Google invalide ou expiré.")
+    info = resp.json()
+    expected_aud = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+    if expected_aud:
+        allowed_auds = {a.strip() for a in expected_aud.split(",") if a.strip()}
+        if info.get("aud") not in allowed_auds:
+            raise ValueError("Client ID Google non autorisé.")
+    if info.get("email_verified") not in ("true", True):
+        raise ValueError("Adresse email Google non vérifiée.")
+    return info
+
+
+def login_or_register_google(
+    id_token: str,
+    nom: str | None = None,
+    prenom: str | None = None,
+    date_naissance: str | None = None,
+    db_path: Path | None = None,
+) -> dict:
+    info = verify_google_id_token(id_token)
+    email_clean = info["email"].strip().lower()
+    google_sub = info["sub"]
+    g_nom = (nom or info.get("family_name") or "").strip()
+    g_prenom = (prenom or info.get("given_name") or "").strip()
+    dob = validate_birth_date(date_naissance) if date_naissance else ""
+
+    with _conn(db_path) as con:
+        row = con.execute(
+            "SELECT * FROM users WHERE google_sub = ? OR email = ?",
+            (google_sub, email_clean),
+        ).fetchone()
+        if row:
+            # Met à jour google_sub ou les champs manquants si fournis
+            new_nom = row["nom"] or g_nom
+            new_prenom = row["prenom"] or g_prenom
+            new_dob = row["date_naissance"] or dob
+            con.execute(
+                "UPDATE users SET google_sub = ?, nom = ?, prenom = ?, date_naissance = ? WHERE id = ?",
+                (google_sub, new_nom, new_prenom, new_dob, row["id"]),
+            )
+            row = con.execute("SELECT * FROM users WHERE id = ?", (row["id"],)).fetchone()
+        else:
+            user_id = secrets.token_hex(16)
+            now = datetime.now(timezone.utc).isoformat()
+            con.execute(
+                """
+                INSERT INTO users (id, email, password_hash, nom, prenom, date_naissance, auth_provider, google_sub, created_at)
+                VALUES (?, ?, NULL, ?, ?, ?, 'google', ?, ?)
+                """,
+                (user_id, email_clean, g_nom, g_prenom, dob, google_sub, now),
+            )
+            row = con.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    user = _row_to_user(row)
+    return {
+        "token": create_token(user["id"], user["email"]),
+        "user": user,
+        "needs_profile": not user["profile_complete"],
+    }
+
+
+def get_user_by_id(user_id: str, db_path: Path | None = None) -> dict | None:
+    with _conn(db_path) as con:
+        row = con.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    return _row_to_user(row) if row else None
+
+
+def update_user_profile(
+    user_id: str,
+    nom: str,
+    prenom: str,
+    date_naissance: str,
+    db_path: Path | None = None,
+) -> dict:
+    nom_clean = nom.strip()
+    prenom_clean = prenom.strip()
+    if not nom_clean or not prenom_clean:
+        raise ValueError("Le nom et le prénom sont obligatoires.")
+    dob = validate_birth_date(date_naissance)
+    with _conn(db_path) as con:
+        con.execute(
+            "UPDATE users SET nom = ?, prenom = ?, date_naissance = ? WHERE id = ?",
+            (nom_clean, prenom_clean, dob, user_id),
+        )
+        row = con.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    if not row:
+        raise ValueError("Utilisateur introuvable.")
+    return _row_to_user(row)

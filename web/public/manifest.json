@@ -1,0 +1,17 @@
+{
+  "name": "CodeNum BJ — Lois Numériques du Bénin",
+  "short_name": "CodeNum BJ",
+  "description": "Assistant juridique sur le Code du numérique et le Code pénal du Bénin (En ligne & Hors ligne).",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#07100D",
+  "theme_color": "#0B6E4F",
+  "lang": "fr",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
