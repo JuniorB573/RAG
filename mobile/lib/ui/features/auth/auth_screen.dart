@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/i18n.dart';
 import '../../core/theme.dart';
 import 'auth_view_model.dart';
 
@@ -52,6 +53,7 @@ class _AuthScreenState extends State<AuthScreen> {
       listenable: widget.viewModel,
       builder: (context, _) {
         final vm = widget.viewModel;
+        final t = AppStrings.of(vm.lang);
         final needsProfile = vm.session != null && !vm.session!.user.profileComplete;
 
         if (needsProfile && _nomCtrl.text.isEmpty && _prenomCtrl.text.isEmpty) {
@@ -87,26 +89,46 @@ class _AuthScreenState extends State<AuthScreen> {
                                   ),
                                 ),
                                 const SizedBox(width: 12),
-                                const Expanded(
+                                Expanded(
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      Text(
+                                      const Text(
                                         'CodeNum BJ',
                                         style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
                                       ),
                                       Text(
-                                        'Assistant juridique du Bénin',
-                                        style: TextStyle(fontSize: 12, color: Colors.grey),
+                                        t.subtitle,
+                                        style: const TextStyle(fontSize: 12, color: Colors.grey),
                                       ),
                                     ],
                                   ),
                                 ),
-                                // Pastille passive uniquement (non cliquable)
-                                StatusPill(isOnline: vm.serverOnline),
+                                StatusPill(isOnline: vm.serverOnline, lang: vm.lang),
                               ],
                             ),
-                            const SizedBox(height: 20),
+                            const SizedBox(height: 16),
+
+                            // Sélecteur "Langues" contenant Français & English
+                            DropdownButtonFormField<String>(
+                              initialValue: vm.lang,
+                              decoration: InputDecoration(
+                                labelText: t.languageLabel,
+                                prefixIcon: const Icon(Icons.language),
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                              ),
+                              items: const [
+                                DropdownMenuItem(value: 'fr', child: Text('Français')),
+                                DropdownMenuItem(value: 'en', child: Text('English')),
+                              ],
+                              onChanged: (v) {
+                                if (v != null) vm.setLang(v);
+                              },
+                            ),
+                            const SizedBox(height: 16),
 
                             if (needsProfile) ...[
                               Container(
@@ -116,16 +138,16 @@ class _AuthScreenState extends State<AuthScreen> {
                                   borderRadius: BorderRadius.circular(12),
                                 ),
                                 child: Text(
-                                  'Compte Google connecté (${vm.session!.user.email}). Complétez vos informations pour continuer :',
+                                  t.googleConnectedHint(vm.session!.user.email),
                                   style: const TextStyle(fontSize: 13),
                                 ),
                               ),
                               const SizedBox(height: 14),
                             ] else ...[
                               SegmentedButton<bool>(
-                                segments: const [
-                                  ButtonSegment(value: false, label: Text('Connexion')),
-                                  ButtonSegment(value: true, label: Text('Inscription')),
+                                segments: [
+                                  ButtonSegment(value: false, label: Text(t.login)),
+                                  ButtonSegment(value: true, label: Text(t.register)),
                                 ],
                                 selected: {_isRegister},
                                 onSelectionChanged: (s) {
@@ -142,21 +164,21 @@ class _AuthScreenState extends State<AuthScreen> {
                                   Expanded(
                                     child: TextFormField(
                                       controller: _nomCtrl,
-                                      decoration: const InputDecoration(
-                                        labelText: 'Nom',
-                                        prefixIcon: Icon(Icons.person_outline),
+                                      decoration: InputDecoration(
+                                        labelText: t.lastName,
+                                        prefixIcon: const Icon(Icons.person_outline),
                                       ),
                                       validator: (v) =>
-                                          (v == null || v.trim().isEmpty) ? 'Obligatoire' : null,
+                                          (v == null || v.trim().isEmpty) ? t.requiredField : null,
                                     ),
                                   ),
                                   const SizedBox(width: 10),
                                   Expanded(
                                     child: TextFormField(
                                       controller: _prenomCtrl,
-                                      decoration: const InputDecoration(labelText: 'Prénom'),
+                                      decoration: InputDecoration(labelText: t.firstName),
                                       validator: (v) =>
-                                          (v == null || v.trim().isEmpty) ? 'Obligatoire' : null,
+                                          (v == null || v.trim().isEmpty) ? t.requiredField : null,
                                     ),
                                   ),
                                 ],
@@ -166,12 +188,12 @@ class _AuthScreenState extends State<AuthScreen> {
                                 controller: _dobCtrl,
                                 readOnly: true,
                                 onTap: _pickBirthDate,
-                                decoration: const InputDecoration(
-                                  labelText: 'Date de naissance (AAAA-MM-JJ)',
-                                  prefixIcon: Icon(Icons.calendar_today_outlined),
+                                decoration: InputDecoration(
+                                  labelText: t.birthDate,
+                                  prefixIcon: const Icon(Icons.calendar_today_outlined),
                                 ),
                                 validator: (v) =>
-                                    (v == null || v.trim().isEmpty) ? 'Date requise' : null,
+                                    (v == null || v.trim().isEmpty) ? t.requiredDate : null,
                               ),
                               const SizedBox(height: 12),
                             ],
@@ -180,25 +202,23 @@ class _AuthScreenState extends State<AuthScreen> {
                               TextFormField(
                                 controller: _emailCtrl,
                                 keyboardType: TextInputType.emailAddress,
-                                decoration: const InputDecoration(
-                                  labelText: 'Adresse email',
-                                  prefixIcon: Icon(Icons.email_outlined),
+                                decoration: InputDecoration(
+                                  labelText: t.email,
+                                  prefixIcon: const Icon(Icons.email_outlined),
                                 ),
-                                validator: (v) => (v == null || !v.contains('@'))
-                                    ? 'Email invalide'
-                                    : null,
+                                validator: (v) =>
+                                    (v == null || !v.contains('@')) ? t.invalidEmail : null,
                               ),
                               const SizedBox(height: 12),
                               TextFormField(
                                 controller: _passwordCtrl,
                                 obscureText: true,
-                                decoration: const InputDecoration(
-                                  labelText: 'Mot de passe',
-                                  prefixIcon: Icon(Icons.lock_outline),
+                                decoration: InputDecoration(
+                                  labelText: t.password,
+                                  prefixIcon: const Icon(Icons.lock_outline),
                                 ),
-                                validator: (v) => (v == null || v.length < 6)
-                                    ? '6 caractères minimum'
-                                    : null,
+                                validator: (v) =>
+                                    (v == null || v.length < 6) ? t.minChars : null,
                               ),
                             ],
 
@@ -236,6 +256,7 @@ class _AuthScreenState extends State<AuthScreen> {
                                           nom: _nomCtrl.text,
                                           prenom: _prenomCtrl.text,
                                           dateNaissance: _dobCtrl.text,
+                                          lang: vm.lang,
                                         );
                                       } else if (_isRegister) {
                                         await vm.register(
@@ -257,30 +278,30 @@ class _AuthScreenState extends State<AuthScreen> {
                                     )
                                   : Text(
                                       needsProfile
-                                          ? 'Continuer'
-                                          : (_isRegister ? 'Créer mon compte' : 'Se connecter'),
+                                          ? t.continueBtn
+                                          : (_isRegister ? t.createAccountBtn : t.signInBtn),
                                       style: const TextStyle(fontWeight: FontWeight.w600),
                                     ),
                             ),
 
                             if (!needsProfile && vm.serverOnline) ...[
-                              const Padding(
-                                padding: EdgeInsets.symmetric(vertical: 14),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 14),
                                 child: Row(
                                   children: [
-                                    Expanded(child: Divider()),
+                                    const Expanded(child: Divider()),
                                     Padding(
-                                      padding: EdgeInsets.symmetric(horizontal: 10),
-                                      child: Text('ou', style: TextStyle(fontSize: 12)),
+                                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                                      child: Text(t.orLabel, style: const TextStyle(fontSize: 12)),
                                     ),
-                                    Expanded(child: Divider()),
+                                    const Expanded(child: Divider()),
                                   ],
                                 ),
                               ),
                               OutlinedButton.icon(
                                 onPressed: vm.loading ? null : () => vm.signInWithGoogle(),
                                 icon: const Icon(Icons.g_mobiledata, size: 26),
-                                label: const Text('Continuer avec Google'),
+                                label: Text(t.googleContinue),
                                 style: OutlinedButton.styleFrom(
                                   padding: const EdgeInsets.symmetric(vertical: 12),
                                   shape: RoundedRectangleBorder(
@@ -291,10 +312,10 @@ class _AuthScreenState extends State<AuthScreen> {
                             ],
 
                             const SizedBox(height: 14),
-                            const Text(
-                              'Information juridique générale sur le droit du numérique au Bénin.',
+                            Text(
+                              t.authDisclaimer,
                               textAlign: TextAlign.center,
-                              style: TextStyle(fontSize: 11, color: Colors.grey),
+                              style: const TextStyle(fontSize: 11, color: Colors.grey),
                             ),
                           ],
                         ),

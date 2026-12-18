@@ -1,12 +1,5 @@
-import {
-  cacheCredentialsLocally,
-  loginOfflineUser,
-  registerOfflineUser,
-  saveSession,
-  StoredSession,
-} from "./offlineAuth";
-import { runClientOfflineSearch } from "./offlineSearch";
-import { HealthResponse, ProviderMode, SourceItem, UserProfile } from "./types";
+import { saveSession, StoredSession } from "./offlineAuth";
+import { AppLang, HealthResponse, ProviderMode, SourceItem, UserProfile } from "./types";
 
 export function getApiUrl(): string {
   return (
@@ -33,62 +26,35 @@ export async function registerUser(params: {
   nom: string;
   prenom: string;
   date_naissance: string;
+  lang: AppLang;
 }): Promise<StoredSession> {
-  try {
-    const resp = await fetch(`${getApiUrl()}/api/auth/register`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(params),
-    });
-    const data = await resp.json();
-    if (!resp.ok) throw new Error(data.detail || "Erreur d'inscription.");
-    const session: StoredSession = { token: data.token, user: data.user };
-    saveSession(session);
-    await cacheCredentialsLocally({
-      id: data.user.id,
-      email: params.email,
-      password: params.password,
-      nom: params.nom,
-      prenom: params.prenom,
-      date_naissance: params.date_naissance,
-      pending_sync: false,
-    });
-    return session;
-  } catch (err) {
-    if (err instanceof TypeError || (err instanceof Error && err.message.includes("Failed to fetch"))) {
-      return registerOfflineUser(params);
-    }
-    throw err;
+  const resp = await fetch(`${getApiUrl()}/api/auth/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  const data = await resp.json();
+  if (!resp.ok) {
+    throw new Error(
+      data.detail || (params.lang === "en" ? "Registration failed." : "Erreur d'inscription.")
+    );
   }
+  const session: StoredSession = { token: data.token, user: data.user };
+  saveSession(session);
+  return session;
 }
 
 export async function loginUser(email: string, password: string): Promise<StoredSession> {
-  try {
-    const resp = await fetch(`${getApiUrl()}/api/auth/login`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) throw new Error(data.detail || "Identifiants invalides.");
-    const session: StoredSession = { token: data.token, user: data.user };
-    saveSession(session);
-    await cacheCredentialsLocally({
-      id: data.user.id,
-      email,
-      password,
-      nom: data.user.nom,
-      prenom: data.user.prenom,
-      date_naissance: data.user.date_naissance,
-      pending_sync: false,
-    });
-    return session;
-  } catch (err) {
-    if (err instanceof TypeError || (err instanceof Error && err.message.includes("Failed to fetch"))) {
-      return loginOfflineUser(email, password);
-    }
-    throw err;
-  }
+  const resp = await fetch(`${getApiUrl()}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+  const data = await resp.json();
+  if (!resp.ok) throw new Error(data.detail || "Identifiants invalides.");
+  const session: StoredSession = { token: data.token, user: data.user };
+  saveSession(session);
+  return session;
 }
 
 export async function loginWithGoogleToken(params: {
@@ -96,6 +62,7 @@ export async function loginWithGoogleToken(params: {
   nom?: string;
   prenom?: string;
   date_naissance?: string;
+  lang?: AppLang;
 }): Promise<{ session: StoredSession; needs_profile: boolean }> {
   const resp = await fetch(`${getApiUrl()}/api/auth/google`, {
     method: "POST",
@@ -106,53 +73,26 @@ export async function loginWithGoogleToken(params: {
   if (!resp.ok) throw new Error(data.detail || "Échec de connexion Google.");
   const session: StoredSession = { token: data.token, user: data.user };
   saveSession(session);
-  await cacheCredentialsLocally({
-    id: data.user.id,
-    email: data.user.email,
-    nom: data.user.nom || "",
-    prenom: data.user.prenom || "",
-    date_naissance: data.user.date_naissance || "",
-    pending_sync: false,
-  });
   return { session, needs_profile: Boolean(data.needs_profile) };
 }
 
 export async function updateProfile(
   session: StoredSession,
-  params: { nom: string; prenom: string; date_naissance: string }
+  params: { nom: string; prenom: string; date_naissance: string; lang?: AppLang }
 ): Promise<StoredSession> {
-  try {
-    const resp = await fetch(`${getApiUrl()}/api/auth/profile`, {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${session.token}`,
-      },
-      body: JSON.stringify(params),
-    });
-    const data = await resp.json();
-    if (!resp.ok) throw new Error(data.detail || "Mise à jour impossible.");
-    const next: StoredSession = { token: session.token, user: data.user as UserProfile };
-    saveSession(next);
-    return next;
-  } catch (err) {
-    if (err instanceof TypeError || (err instanceof Error && err.message.includes("Failed to fetch"))) {
-      const next: StoredSession = {
-        ...session,
-        user: {
-          ...session.user,
-          nom: params.nom.trim(),
-          prenom: params.prenom.trim(),
-          date_naissance: params.date_naissance,
-          profile_complete: true,
-          pending_sync: true,
-        },
-      };
-      saveSession(next);
-      return next;
-    }
-    throw err;
-  }
+  const resp = await fetch(`${getApiUrl()}/api/auth/profile`, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session.token}`,
+    },
+    body: JSON.stringify(params),
+  });
+  const data = await resp.json();
+  if (!resp.ok) throw new Error(data.detail || "Mise à jour impossible.");
+  const next: StoredSession = { token: session.token, user: data.user as UserProfile };
+  saveSession(next);
+  return next;
 }
 
 export interface StreamHandlers {
@@ -165,7 +105,7 @@ export interface StreamHandlers {
     provider?: string | null;
     model?: string | null;
     latency_s?: number;
-    citation_check?: any;
+    citation_check?: unknown;
   }) => void;
   onError?: (msg: string) => void;
 }
@@ -173,26 +113,26 @@ export interface StreamHandlers {
 export async function streamChat(
   params: {
     question: string;
-    provider_mode: ProviderMode;
+    provider_mode?: ProviderMode;
     law_filter?: string | null;
+    lang?: AppLang;
     history: Array<{ role: "user" | "assistant"; content: string }>;
   },
   handlers: StreamHandlers
 ) {
-  // Si hors ligne navigateur ou backend injoignable -> bascule automatique sur le moteur PWA embarqué
-  if (typeof navigator !== "undefined" && !navigator.onLine && params.provider_mode !== "online") {
-    handlers.onStatus?.("Mode hors ligne (navigateur) : recherche dans la base embarquée…");
-    const res = await runClientOfflineSearch(params.question, params.law_filter);
-    handlers.onSources?.(res.sources, res.retrieval_strategy);
-    handlers.onDone?.(res);
-    return;
-  }
+  const lang: AppLang = params.lang === "en" ? "en" : "fr";
 
   try {
     const resp = await fetch(`${getApiUrl()}/api/chat/stream`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(params),
+      body: JSON.stringify({
+        question: params.question,
+        provider_mode: "online",
+        law_filter: params.law_filter || null,
+        lang,
+        history: params.history,
+      }),
     });
 
     if (!resp.ok || !resp.body) {
@@ -222,14 +162,13 @@ export async function streamChat(
       }
     }
   } catch (err) {
-    if (params.provider_mode === "online") {
-      handlers.onError?.("Serveur en ligne inaccessible. Passez en mode Auto ou Hors ligne.");
-      return;
-    }
-    handlers.onStatus?.("Backend injoignable — recherche PWA locale dans les 1 705 articles…");
-    const res = await runClientOfflineSearch(params.question, params.law_filter);
-    handlers.onSources?.(res.sources, res.retrieval_strategy);
-    handlers.onDone?.(res);
+    const msg =
+      err instanceof Error && err.message
+        ? err.message
+        : lang === "en"
+          ? "Online AI server unreachable. Check your internet connection."
+          : "Serveur IA en ligne inaccessible. Vérifiez votre connexion Internet.";
+    handlers.onError?.(msg);
   }
 }
 

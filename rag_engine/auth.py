@@ -100,6 +100,10 @@ def validate_birth_date(value: str) -> str:
     return parsed.isoformat()
 
 
+def _normalize_lang(lang: str | None) -> str:
+    return "en" if (lang or "").strip().lower().startswith("en") else "fr"
+
+
 def _conn(db_path: Path | None = None) -> sqlite3.Connection:
     path = db_path or DB_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -114,12 +118,16 @@ def _conn(db_path: Path | None = None) -> sqlite3.Connection:
             nom TEXT NOT NULL DEFAULT '',
             prenom TEXT NOT NULL DEFAULT '',
             date_naissance TEXT NOT NULL DEFAULT '',
+            lang TEXT NOT NULL DEFAULT 'fr',
             auth_provider TEXT NOT NULL DEFAULT 'local',
             google_sub TEXT UNIQUE,
             created_at TEXT NOT NULL
         )
         """
     )
+    cols = {r["name"] for r in con.execute("PRAGMA table_info(users)").fetchall()}
+    if "lang" not in cols:
+        con.execute("ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT 'fr'")
     return con
 
 
@@ -130,6 +138,7 @@ def _row_to_user(row: sqlite3.Row) -> dict:
         "nom": row["nom"],
         "prenom": row["prenom"],
         "date_naissance": row["date_naissance"],
+        "lang": _normalize_lang(row["lang"] if "lang" in row.keys() else "fr"),
         "auth_provider": row["auth_provider"],
         "profile_complete": bool(row["nom"] and row["prenom"] and row["date_naissance"]),
         "created_at": row["created_at"],
@@ -142,6 +151,7 @@ def register_user(
     nom: str,
     prenom: str,
     date_naissance: str,
+    lang: str = "fr",
     db_path: Path | None = None,
 ) -> dict:
     email_clean = email.strip().lower()
@@ -154,6 +164,7 @@ def register_user(
     if not nom_clean or not prenom_clean:
         raise ValueError("Le nom et le prénom sont obligatoires.")
     dob = validate_birth_date(date_naissance)
+    lang_clean = _normalize_lang(lang)
 
     user_id = secrets.token_hex(16)
     now = datetime.now(timezone.utc).isoformat()
@@ -165,10 +176,10 @@ def register_user(
             raise ValueError("Un compte existe déjà avec cet email.")
         con.execute(
             """
-            INSERT INTO users (id, email, password_hash, nom, prenom, date_naissance, auth_provider, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, 'local', ?)
+            INSERT INTO users (id, email, password_hash, nom, prenom, date_naissance, lang, auth_provider, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'local', ?)
             """,
-            (user_id, email_clean, pw_hash, nom_clean, prenom_clean, dob, now),
+            (user_id, email_clean, pw_hash, nom_clean, prenom_clean, dob, lang_clean, now),
         )
         row = con.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
     user = _row_to_user(row)
@@ -214,6 +225,7 @@ def login_or_register_google(
     nom: str | None = None,
     prenom: str | None = None,
     date_naissance: str | None = None,
+    lang: str = "fr",
     db_path: Path | None = None,
 ) -> dict:
     info = verify_google_id_token(id_token)
@@ -222,6 +234,7 @@ def login_or_register_google(
     g_nom = (nom or info.get("family_name") or "").strip()
     g_prenom = (prenom or info.get("given_name") or "").strip()
     dob = validate_birth_date(date_naissance) if date_naissance else ""
+    lang_clean = _normalize_lang(lang)
 
     with _conn(db_path) as con:
         row = con.execute(
@@ -229,7 +242,6 @@ def login_or_register_google(
             (google_sub, email_clean),
         ).fetchone()
         if row:
-            # Met à jour google_sub ou les champs manquants si fournis
             new_nom = row["nom"] or g_nom
             new_prenom = row["prenom"] or g_prenom
             new_dob = row["date_naissance"] or dob
@@ -243,10 +255,10 @@ def login_or_register_google(
             now = datetime.now(timezone.utc).isoformat()
             con.execute(
                 """
-                INSERT INTO users (id, email, password_hash, nom, prenom, date_naissance, auth_provider, google_sub, created_at)
-                VALUES (?, ?, NULL, ?, ?, ?, 'google', ?, ?)
+                INSERT INTO users (id, email, password_hash, nom, prenom, date_naissance, lang, auth_provider, google_sub, created_at)
+                VALUES (?, ?, NULL, ?, ?, ?, ?, 'google', ?, ?)
                 """,
-                (user_id, email_clean, g_nom, g_prenom, dob, google_sub, now),
+                (user_id, email_clean, g_nom, g_prenom, dob, lang_clean, google_sub, now),
             )
             row = con.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
     user = _row_to_user(row)
@@ -268,6 +280,7 @@ def update_user_profile(
     nom: str,
     prenom: str,
     date_naissance: str,
+    lang: str | None = None,
     db_path: Path | None = None,
 ) -> dict:
     nom_clean = nom.strip()
@@ -276,10 +289,16 @@ def update_user_profile(
         raise ValueError("Le nom et le prénom sont obligatoires.")
     dob = validate_birth_date(date_naissance)
     with _conn(db_path) as con:
-        con.execute(
-            "UPDATE users SET nom = ?, prenom = ?, date_naissance = ? WHERE id = ?",
-            (nom_clean, prenom_clean, dob, user_id),
-        )
+        if lang is not None:
+            con.execute(
+                "UPDATE users SET nom = ?, prenom = ?, date_naissance = ?, lang = ? WHERE id = ?",
+                (nom_clean, prenom_clean, dob, _normalize_lang(lang), user_id),
+            )
+        else:
+            con.execute(
+                "UPDATE users SET nom = ?, prenom = ?, date_naissance = ? WHERE id = ?",
+                (nom_clean, prenom_clean, dob, user_id),
+            )
         row = con.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
     if not row:
         raise ValueError("Utilisateur introuvable.")

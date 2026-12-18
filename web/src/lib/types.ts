@@ -1,9 +1,12 @@
+export type AppLang = "fr" | "en";
+
 export interface UserProfile {
   id: string;
   email: string;
   nom: string;
   prenom: string;
   date_naissance: string;
+  lang?: AppLang;
   auth_provider: "local" | "google" | "offline-local";
   profile_complete: boolean;
   pending_sync?: boolean;

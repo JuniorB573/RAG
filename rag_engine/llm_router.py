@@ -11,7 +11,14 @@ from typing import Iterator
 
 import httpx
 
-from .config import CONFIG, DISCLAIMER, REFUSAL, SYSTEM_PROMPT
+from .config import (
+    CONFIG,
+    DISCLAIMER,
+    REFUSAL,
+    REFUSAL_EN,
+    SYSTEM_PROMPT,
+    SYSTEM_PROMPT_EN,
+)
 from .retrieval import (
     Index,
     model_cache_status,
@@ -326,10 +333,11 @@ def _extract_sentences(text: str, max_sentences: int = 2, max_chars: int = 260) 
     return out
 
 
-def extractive_answer(question: str, sources: list[dict]) -> str:
+def extractive_answer(question: str, sources: list[dict], lang: str = "fr") -> str:
     """Synthèse précise et concise lorsque le mode hors ligne autonome est actif."""
+    is_en = (lang or "fr").lower().startswith("en")
     if not sources:
-        return REFUSAL
+        return REFUSAL_EN if is_en else REFUSAL
 
     law_lines = []
     sanction_lines = []
@@ -343,12 +351,28 @@ def extractive_answer(question: str, sources: list[dict]) -> str:
         if not sents:
             continue
         snippet = " ".join(sents[:1])
-        tag = " (renvoi)" if src.get("is_cross_ref") else ""
+        tag = " (cross-ref)" if (is_en and src.get("is_cross_ref")) else (" (renvoi)" if src.get("is_cross_ref") else "")
         law_lines.append(f"- **[{src['label']}]**{tag} : {snippet}")
         for sent in re.split(r"(?<=[.!?;])\s+", re.sub(r"\s+", " ", src["text"])):
             s_clean = sent.strip()
             if sanction_re.search(s_clean) and 20 < len(s_clean) <= 260:
                 sanction_lines.append(f"- **[{src['label']}]** : {s_clean}")
+
+    if is_en:
+        parts = [
+            "### What the law says (official French excerpts)",
+            "\n".join(law_lines) if law_lines else "- Consult the source articles below.",
+        ]
+        if sanction_lines:
+            unique_sanctions = list(dict.fromkeys(sanction_lines))[:4]
+            parts.append("### Penalties or deadlines stated\n" + "\n".join(unique_sanctions))
+        parts.append(
+            "### Note\n"
+            "Offline mode displays the official Beninese statutory text directly. "
+            "Open the Sources below or the Law Library for the full articles.\n\n"
+            "*General information only, not a substitute for advice from a legal professional.*"
+        )
+        return "\n\n".join(parts)
 
     parts = [
         "### Ce que dit la loi",
@@ -388,7 +412,7 @@ def expand_query(question: str, n: int | None = None) -> list[str]:
 
 _FOLLOWUP_CUES = re.compile(
     r"^(et\b|et si\b|dans ce cas\b|qu['’]?en est[- ]il\b|quels?\b|quelles?\b|combien\b|pourquoi\b|comment\b|"
-    r"quel d[eé]lai\b|et la peine\b|et les sanctions\b)",
+    r"quel d[eé]lai\b|et la peine\b|et les sanctions\b|what if\b|what about\b|and if\b|in this case\b|how long\b|what penalty\b)",
     re.IGNORECASE,
 )
 
@@ -397,9 +421,15 @@ def is_followup_question(question: str) -> bool:
     q = question.strip()
     if _FOLLOWUP_CUES.match(q) and len(q.split()) <= 14:
         return True
-    if len(q.split()) <= 5:
-        return True
-    return bool(re.search(r"\b(cela|ça|ce cas|cette situation|cet article|cette infraction|il|elle|ils)\b", q, re.I))
+    return bool(
+        re.search(
+            r"\b(cela|ça|ce cas|cette situation|cet article|cette infraction|cette loi|ce d[eé]lit|"
+            r"mineure?|sanctions?|peines?|amendes?|recours|d[eé]lais?|this case|that law|penalt(?:y|ies)|minor)\b",
+            q,
+            re.I,
+        )
+        and len(q.split()) <= 10
+    )
 
 
 def contextualize_question(question: str, history: list[dict] | None) -> str:
@@ -528,13 +558,21 @@ def stream_answer(
     law_filter: str | None = None,
     history: list[dict] | None = None,
     ollama_model: str | None = None,
+    lang: str = "fr",
 ) -> Iterator[dict]:
     """Générateur d'événements pour streaming SSE : status, sources, token, done."""
     t0 = time.time()
+    is_en = (lang or "fr").lower().startswith("en")
+    sys_prompt = SYSTEM_PROMPT_EN if is_en else SYSTEM_PROMPT
+    refusal_msg = REFUSAL_EN if is_en else REFUSAL
     pmode = (provider_mode or CONFIG["PROVIDER_MODE"]).lower()
     offline_flag = pmode == "offline"
 
-    yield {"type": "status", "stage": "retrieval", "message": "Recherche dans les lois béninoises…"}
+    yield {
+        "type": "status",
+        "stage": "retrieval",
+        "message": "Searching Beninese legal texts…" if is_en else "Recherche dans les lois béninoises…",
+    }
 
     variants, sources, retrieval_strategy = select_sources(
         idx,
@@ -557,7 +595,7 @@ def stream_answer(
     if not sources:
         yield {
             "type": "done",
-            "answer": REFUSAL,
+            "answer": refusal_msg,
             "refused": True,
             "provider": "guardrail",
             "model": "threshold",
@@ -589,7 +627,7 @@ def stream_answer(
             try:
                 acc = []
                 meta = {}
-                for piece, stats in _stream_gemini(prompt, system=SYSTEM_PROMPT, temperature=temp, max_tokens=mx):
+                for piece, stats in _stream_gemini(prompt, system=sys_prompt, temperature=temp, max_tokens=mx):
                     if piece:
                         acc.append(piece)
                         yield {"type": "token", "text": piece}
@@ -603,13 +641,17 @@ def stream_answer(
                 if pmode == "online":
                     yield {
                         "type": "error",
-                        "message": f"Mode En ligne indisponible : {exc}",
+                        "message": f"Online mode unavailable: {exc}" if is_en else f"Mode En ligne indisponible : {exc}",
                     }
                     return
         elif pmode == "online":
             yield {
                 "type": "error",
-                "message": "Mode En ligne impossible : clé GEMINI_API_KEY absente ou connexion Internet indisponible.",
+                "message": (
+                    "Online mode unavailable: missing API key or no internet."
+                    if is_en
+                    else "Mode En ligne impossible : clé GEMINI_API_KEY absente ou connexion Internet indisponible."
+                ),
             }
             return
 
@@ -618,10 +660,10 @@ def stream_answer(
     chosen_ollama = ollama_model or ollama_info.get("selected")
     if ollama_info["available"] and chosen_ollama:
         try:
-            yield {"type": "status", "stage": "generation", "message": f"Génération locale via Ollama ({chosen_ollama})…"}
+            yield {"type": "status", "stage": "generation", "message": f"Local generation via Ollama ({chosen_ollama})…"}
             acc = []
             meta = {}
-            for piece, stats in _stream_ollama(prompt, SYSTEM_PROMPT, chosen_ollama, temp, mx):
+            for piece, stats in _stream_ollama(prompt, sys_prompt, chosen_ollama, temp, mx):
                 if piece:
                     acc.append(piece)
                     yield {"type": "token", "text": piece}
@@ -639,10 +681,10 @@ def stream_answer(
     if gguf_info["available"] and gguf_info["selected"]:
         try:
             model_name = Path(gguf_info["selected"]).name
-            yield {"type": "status", "stage": "generation", "message": f"Génération locale embarquée ({model_name})…"}
+            yield {"type": "status", "stage": "generation", "message": f"Local embedded generation ({model_name})…"}
             acc = []
             meta = {}
-            for piece, stats in _stream_gguf(prompt, SYSTEM_PROMPT, gguf_info["selected"], temp, mx):
+            for piece, stats in _stream_gguf(prompt, sys_prompt, gguf_info["selected"], temp, mx):
                 if piece:
                     acc.append(piece)
                     yield {"type": "token", "text": piece}
@@ -656,8 +698,12 @@ def stream_answer(
             pass
 
     # 4. Filet de sécurité ultime : synthèse extractive 100 % hors ligne sans LLM
-    yield {"type": "status", "stage": "generation", "message": "Synthèse locale par extraction directe (sans LLM)…"}
-    ext_text = extractive_answer(question, sources)
+    yield {
+        "type": "status",
+        "stage": "generation",
+        "message": "Offline legal excerpt summary…" if is_en else "Synthèse locale par extraction directe…",
+    }
+    ext_text = extractive_answer(question, sources, lang=lang)
     yield {"type": "token", "text": ext_text}
     yield _finish(ext_text, {"provider": "extractive_offline", "model": "rule-based", "cached": False})
 
@@ -672,6 +718,7 @@ def answer(
     law_filter: str | None = None,
     history: list[dict] | None = None,
     ollama_model: str | None = None,
+    lang: str = "fr",
 ) -> dict:
     """Exécution synchrone complète du pipeline RAG hybride Online/Offline."""
     out = {
@@ -698,6 +745,7 @@ def answer(
         law_filter=law_filter,
         history=history,
         ollama_model=ollama_model,
+        lang=lang,
     ):
         etype = ev["type"]
         if etype == "sources":

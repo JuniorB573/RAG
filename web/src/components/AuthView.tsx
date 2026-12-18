@@ -1,9 +1,11 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { Mail, Lock, User, Calendar, ArrowRight, CheckCircle2 } from "lucide-react";
+import { Mail, Lock, User, Calendar, ArrowRight, CheckCircle2, Globe } from "lucide-react";
 import { loginUser, loginWithGoogleToken, registerUser, updateProfile } from "@/lib/api";
+import { getT } from "@/lib/i18n";
 import { StoredSession } from "@/lib/offlineAuth";
+import { AppLang } from "@/lib/types";
 import BrandLogo from "./BrandLogo";
 
 declare global {
@@ -19,6 +21,9 @@ declare global {
   }
 }
 
+const DEFAULT_GOOGLE_WEB_CLIENT_ID =
+  "985143130148-pctbrm5lqejdk5044i70u28jb1le9orv.apps.googleusercontent.com";
+
 interface AuthViewProps {
   onAuthenticated: (session: StoredSession) => void;
   backendOnline: boolean;
@@ -26,6 +31,7 @@ interface AuthViewProps {
 
 export default function AuthView({ onAuthenticated, backendOnline }: AuthViewProps) {
   const [tab, setTab] = useState<"login" | "register">("login");
+  const [lang, setLang] = useState<AppLang>("fr");
   const [needsProfileSession, setNeedsProfileSession] = useState<StoredSession | null>(null);
 
   const [email, setEmail] = useState("");
@@ -38,7 +44,26 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
   const [error, setError] = useState<string | null>(null);
   const googleBtnRef = useRef<HTMLDivElement | null>(null);
 
-  const googleClientId = (process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "").split(",")[0].trim();
+  const t = getT(lang);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("codenumbj_lang");
+      if (saved === "en" || saved === "fr") {
+        setLang(saved);
+      }
+    } catch {}
+  }, []);
+
+  const handleLangChange = (nextLang: AppLang) => {
+    setLang(nextLang);
+    try {
+      localStorage.setItem("codenumbj_lang", nextLang);
+    } catch {}
+  };
+
+  const envClientId = (process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "").split(",")[0].trim();
+  const googleClientId = envClientId || DEFAULT_GOOGLE_WEB_CLIENT_ID;
   const isOnline = backendOnline || (typeof navigator !== "undefined" ? navigator.onLine : true);
   const canTryGoogle = Boolean(googleClientId && isOnline);
 
@@ -55,6 +80,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
           try {
             const { session, needs_profile } = await loginWithGoogleToken({
               id_token: response.credential,
+              lang,
             });
             if (needs_profile) {
               setNom(session.user.nom || "");
@@ -65,7 +91,13 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
               onAuthenticated(session);
             }
           } catch (err) {
-            setError(err instanceof Error ? err.message : "Erreur de connexion Google.");
+            setError(
+              err instanceof Error
+                ? err.message
+                : lang === "en"
+                  ? "Google sign-in error."
+                  : "Erreur de connexion Google."
+            );
           } finally {
             setLoading(false);
           }
@@ -77,7 +109,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
         size: "large",
         width: 340,
         text: "continue_with",
-        locale: "fr",
+        locale: lang,
       });
     };
 
@@ -92,7 +124,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
     } else {
       initGsi();
     }
-  }, [canTryGoogle, googleClientId, needsProfileSession, onAuthenticated, tab]);
+  }, [canTryGoogle, googleClientId, lang, needsProfileSession, onAuthenticated, tab]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -104,11 +136,16 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
           nom,
           prenom,
           date_naissance: dateNaissance,
+          lang,
         });
         onAuthenticated(updated);
       } else if (tab === "login") {
         const s = await loginUser(email, password);
-        onAuthenticated(s);
+        const withLang: StoredSession = {
+          ...s,
+          user: { ...s.user, lang: s.user.lang || lang },
+        };
+        onAuthenticated(withLang);
       } else {
         const s = await registerUser({
           email,
@@ -116,11 +153,18 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
           nom,
           prenom,
           date_naissance: dateNaissance,
+          lang,
         });
         onAuthenticated(s);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Une erreur est survenue.");
+      setError(
+        err instanceof Error
+          ? err.message
+          : lang === "en"
+            ? "An error occurred."
+            : "Une erreur est survenue."
+      );
     } finally {
       setLoading(false);
     }
@@ -129,12 +173,12 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
   return (
     <div className="min-h-screen bg-[#1A1A18] text-[#ECECEC] flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-[#232321] border border-[#343430] rounded-3xl shadow-2xl p-6 sm:p-8">
-        <div className="flex items-center justify-between mb-6">
+        <div className="flex items-center justify-between mb-5">
           <div className="flex items-center gap-3">
             <BrandLogo className="w-11 h-11 rounded-xl shadow" />
             <div>
               <h1 className="text-lg font-bold tracking-tight text-white">CodeNum BJ</h1>
-              <p className="text-xs text-[#A8A69E]">Assistant juridique du Bénin</p>
+              <p className="text-xs text-[#A8A69E]">{t.subtitle}</p>
             </div>
           </div>
           {/* Pastille passive uniquement : En ligne / Hors ligne */}
@@ -146,8 +190,28 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
             }`}
           >
             <span className={`w-2 h-2 rounded-full ${isOnline ? "bg-emerald-400" : "bg-amber-400"}`} />
-            {isOnline ? "En ligne" : "Hors ligne"}
+            {isOnline ? t.online : t.offline}
           </span>
+        </div>
+
+        {/* Sélecteur "Langues" contenant Français & English */}
+        <div className="mb-5">
+          <label
+            htmlFor="auth-language-select"
+            className="flex items-center gap-1.5 text-xs font-medium text-[#A8A69E] mb-1.5"
+          >
+            <Globe className="w-3.5 h-3.5 text-[#10B981]" />
+            <span>{t.languageLabel}</span>
+          </label>
+          <select
+            id="auth-language-select"
+            value={lang}
+            onChange={(e) => handleLangChange(e.target.value as AppLang)}
+            className="w-full bg-[#1A1A18] border border-[#343430] rounded-xl px-3 py-2 text-sm text-[#ECECEC] focus:outline-none focus:border-[#0B6E4F]"
+          >
+            <option value="fr">Français</option>
+            <option value="en">English</option>
+          </select>
         </div>
 
         {needsProfileSession ? (
@@ -155,13 +219,13 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
             <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 flex items-start gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
-                Compte Google connecté ({needsProfileSession.user.email}). Complétez vos informations :
+                {t.googleConnectedHint} ({needsProfileSession.user.email})
               </span>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-[#A8A69E] mb-1">Nom</label>
+                <label className="block text-xs font-medium text-[#A8A69E] mb-1">{t.lastName}</label>
                 <div className="relative">
                   <User className="w-4 h-4 text-[#7D7B73] absolute left-3 top-3" />
                   <input
@@ -175,7 +239,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#A8A69E] mb-1">Prénom</label>
+                <label className="block text-xs font-medium text-[#A8A69E] mb-1">{t.firstName}</label>
                 <input
                   type="text"
                   required
@@ -188,7 +252,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#A8A69E] mb-1">Date de naissance</label>
+              <label className="block text-xs font-medium text-[#A8A69E] mb-1">{t.birthDate}</label>
               <div className="relative">
                 <Calendar className="w-4 h-4 text-[#7D7B73] absolute left-3 top-3" />
                 <input
@@ -208,7 +272,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
               disabled={loading}
               className="w-full bg-[#0B6E4F] hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold py-2.5 rounded-xl flex items-center justify-center gap-2 transition"
             >
-              {loading ? "Enregistrement…" : "Continuer"}
+              {loading ? t.saving : t.continueBtn}
               <ArrowRight className="w-4 h-4" />
             </button>
           </form>
@@ -225,7 +289,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
                   tab === "login" ? "bg-[#0B6E4F] text-white" : "text-[#A8A69E] hover:text-white"
                 }`}
               >
-                Connexion
+                {t.login}
               </button>
               <button
                 type="button"
@@ -237,7 +301,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
                   tab === "register" ? "bg-[#0B6E4F] text-white" : "text-[#A8A69E] hover:text-white"
                 }`}
               >
-                Inscription
+                {t.register}
               </button>
             </div>
 
@@ -246,7 +310,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
                 <>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-medium text-[#A8A69E] mb-1">Nom</label>
+                      <label className="block text-xs font-medium text-[#A8A69E] mb-1">{t.lastName}</label>
                       <div className="relative">
                         <User className="w-4 h-4 text-[#7D7B73] absolute left-3 top-3" />
                         <input
@@ -260,7 +324,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
                       </div>
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-[#A8A69E] mb-1">Prénom</label>
+                      <label className="block text-xs font-medium text-[#A8A69E] mb-1">{t.firstName}</label>
                       <input
                         type="text"
                         required
@@ -273,7 +337,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-[#A8A69E] mb-1">Date de naissance</label>
+                    <label className="block text-xs font-medium text-[#A8A69E] mb-1">{t.birthDate}</label>
                     <div className="relative">
                       <Calendar className="w-4 h-4 text-[#7D7B73] absolute left-3 top-3" />
                       <input
@@ -289,7 +353,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
               )}
 
               <div>
-                <label className="block text-xs font-medium text-[#A8A69E] mb-1">Adresse email</label>
+                <label className="block text-xs font-medium text-[#A8A69E] mb-1">{t.email}</label>
                 <div className="relative">
                   <Mail className="w-4 h-4 text-[#7D7B73] absolute left-3 top-3" />
                   <input
@@ -304,7 +368,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-[#A8A69E] mb-1">Mot de passe</label>
+                <label className="block text-xs font-medium text-[#A8A69E] mb-1">{t.password}</label>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-[#7D7B73] absolute left-3 top-3" />
                   <input
@@ -329,10 +393,10 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
                 className="w-full bg-[#0B6E4F] hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold py-2.5 rounded-xl flex items-center justify-center gap-2 transition"
               >
                 {loading
-                  ? "Traitement…"
+                  ? t.processing
                   : tab === "login"
-                    ? "Se connecter"
-                    : "Créer mon compte"}
+                    ? t.signIn
+                    : t.createAccount}
                 <ArrowRight className="w-4 h-4" />
               </button>
             </form>
@@ -341,7 +405,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
               <>
                 <div className="my-5 flex items-center gap-3">
                   <div className="h-px flex-1 bg-[#343430]" />
-                  <span className="text-xs text-[#7D7B73]">ou</span>
+                  <span className="text-xs text-[#7D7B73]">{t.or}</span>
                   <div className="h-px flex-1 bg-[#343430]" />
                 </div>
                 <div className="flex justify-center">
@@ -352,9 +416,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
           </>
         )}
 
-        <p className="mt-6 text-[11px] text-center text-[#7D7B73]">
-          Information juridique générale sur le droit du numérique au Bénin.
-        </p>
+        <p className="mt-6 text-[11px] text-center text-[#7D7B73]">{t.authDisclaimer}</p>
       </div>
     </div>
   );

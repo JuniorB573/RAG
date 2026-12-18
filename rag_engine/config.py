@@ -5,11 +5,15 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+_RETIRED_GEMINI_MODELS = {"gemini-flash-latest", "gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-2.0-flash"}
+_ENV_GEMINI = os.getenv("GEMINI_MODEL", "").strip()
+_DEFAULT_GEMINI = "gemini-3.1-flash-lite" if (not _ENV_GEMINI or _ENV_GEMINI in _RETIRED_GEMINI_MODELS) else _ENV_GEMINI
+
 CONFIG = {
     "EMBEDDING_MODEL": "BAAI/bge-m3",
     "CROSS_ENCODER_MODEL": "BAAI/bge-reranker-v2-m3",
     "CROSS_ENCODER_BASELINE": "antoinelouis/crossencoder-me5-small-mmarcoFR",
-    "LLM_MODEL": os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite"),
+    "LLM_MODEL": _DEFAULT_GEMINI,
     "LLM_FALLBACKS": [
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
@@ -33,7 +37,7 @@ CONFIG = {
     "TEMPERATURE": 0.1,
     "MAX_OUTPUT_TOKENS": 2048,
     "DEFAULT_MODE": "hybrid_rerank",
-    "PROVIDER_MODE": os.getenv("RAG_PROVIDER_MODE", "auto"),  # auto | online | offline
+    "PROVIDER_MODE": os.getenv("RAG_PROVIDER_MODE", "online"),  # online | auto | offline
     "K_CANDIDATES": 24,
     "K_FINAL": 5,
     "MAX_CROSS_REFS": 2,
@@ -52,15 +56,34 @@ RÈGLES STRICTES :
 4. Ne modifie JAMAIS les durées de peines ni les montants d'amendes : reproduis-les fidèlement.
 5. Si le contexte ne contient pas la réponse, réponds exactement : « Je ne trouve pas de disposition correspondante dans les textes dont je dispose. »
 6. Présente ta réponse de manière sobre et professionnelle, avec des titres courts :
-   Ce que dit la loi
+   ### Ce que dit la loi
    (explication claire en 2 à 5 phrases précises)
 
-   Sanctions ou recours
+   ### Sanctions ou recours
    (uniquement s'ils figurent dans le contexte, en puces brèves)
 
-   Limites
+   ### Limites
    (1 à 2 phrases sur ce que les extraits ne couvrent pas)
-7. Termine par une courte phrase discrète : « Information générale, qui ne remplace pas l'avis d'un professionnel du droit. »"""
+7. Termine par une courte phrase discrète : *Information générale, qui ne remplace pas l'avis d'un professionnel du droit.*"""
+
+SYSTEM_PROMPT_EN = """You are CodeNum BJ, a legal information assistant specialized in digital law in the Republic of Benin (Digital Code Law No. 2017-20, Law No. 2020-35, and Penal Code Law No. 2018-16).
+
+STRICT RULES:
+1. Answer ONLY in clear, concise, accurate English using ONLY the French legal excerpts provided in the CONTEXT. Do not use any external or foreign legal knowledge.
+2. Go straight to the point without copying long raw articles verbatim.
+3. Always cite the exact source in brackets for every rule: [Law, Article N].
+4. NEVER alter prison terms or fine amounts: translate/report the exact numbers and units (e.g., CFA francs) faithfully.
+5. If the context does not cover the question, reply exactly: "I cannot find any corresponding provision in the legal texts available to me."
+6. Structure your answer cleanly with short headings:
+   ### What the law says
+   (clear explanation in 2 to 5 concise sentences)
+
+   ### Penalties or remedies
+   (only if stated in the context, brief bullet points)
+
+   ### Limits
+   (1 to 2 sentences on what the excerpts do not cover)
+7. End with: *General information only, not a substitute for advice from a legal professional.*"""
 
 REFUSAL = (
     "Je ne trouve pas de disposition correspondante dans les textes dont je dispose. "
@@ -68,9 +91,19 @@ REFUSAL = (
     "ou consultez un professionnel du droit."
 )
 
+REFUSAL_EN = (
+    "I cannot find any corresponding provision in the legal texts available to me. "
+    "Please rephrase your question about Beninese digital or penal law, or consult a legal professional."
+)
+
 DISCLAIMER = (
     "Information générale fondée uniquement sur les textes indexés (Code du numérique et Code pénal du Bénin). "
     "Elle ne constitue pas un avis juridique personnalisé."
+)
+
+DISCLAIMER_EN = (
+    "General information based solely on the indexed Beninese laws (Digital Code and Penal Code). "
+    "This does not constitute personalized legal advice."
 )
 
 # Correspondances déterministes entre langage courant du citoyen et vocabulaire juridique béninois.
@@ -125,6 +158,43 @@ LEGAL_SYNONYMS = {
     "autorite": "autorite protection donnees apdp controle administrative",
     "operateur": "operateur fournisseur service communication electronique trafic",
     "connexion": "donnees trafic connexion conservation identification operateur",
+    # Termes anglais -> vocabulaire juridique béninois (pour recherche hors ligne bilingue)
+    "picture": "image photographie representation personne lieu prive consentement",
+    "pictures": "image photographie representation personne lieu prive consentement",
+    "film": "fixer enregistrer transmettre image lieu prive consentement",
+    "filming": "fixer enregistrer transmettre image lieu prive consentement",
+    "publish": "transmettre diffuser publier reseau communication electronique",
+    "published": "transmettre diffuser publier reseau communication electronique",
+    "posted": "transmettre diffuser publier reseau communication electronique",
+    "consent": "consentement accord autorisation personne vie privee",
+    "permission": "consentement accord autorisation personne vie privee",
+    "hack": "acces sans droit systeme informatique donnees maintien frauduleux",
+    "hacked": "acces sans droit systeme informatique donnees maintien frauduleux",
+    "hacking": "acces sans droit systeme informatique donnees atteinte",
+    "account": "systeme informatique donnees identification acces",
+    "harassment": "harceler communication electronique contraindre intimider detresse",
+    "harass": "harceler communication electronique contraindre intimider detresse",
+    "cyberbullying": "harceler communication electronique contraindre intimider",
+    "defamation": "diffamation injure infraction presse moyen communication electronique",
+    "insult": "injure outrage infraction presse moyen communication electronique",
+    "identity": "usurper identite tiers donnees identification",
+    "impersonation": "usurper identite tiers donnees identification",
+    "theft": "usurper fraude vol donnees identification",
+    "privacy": "intimite vie privee image donnees caractere personnel",
+    "personal": "donnees caractere personnel traitement responsable consentement",
+    "data": "donnees caractere personnel traitement responsable autorite",
+    "delete": "effacement suppression rectification donnees caractere personnel",
+    "deletion": "effacement suppression rectification donnees caractere personnel",
+    "minor": "mineur enfant jeunesse pornographique age 16 ans",
+    "child": "mineur enfant jeunesse pornographique responsabilite parentale",
+    "children": "mineur enfant jeunesse pornographique responsabilite parentale",
+    "signature": "signature electronique certificat qualifie ecrit",
+    "electronic": "electronique communication systeme informatique ecrit",
+    "law": "loi article code numerique penal disposition",
+    "penalty": "peine emprisonnement amende sanction puni",
+    "punishment": "peine emprisonnement amende sanction puni",
+    "fine": "amende francs cfa peine sanction",
+    "authority": "autorite protection donnees apdp arcep regulation",
 }
 
 

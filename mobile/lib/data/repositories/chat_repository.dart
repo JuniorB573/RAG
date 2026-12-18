@@ -44,7 +44,10 @@ class ChatRepository {
       final list = (jsonDecode(raw) as List<dynamic>)
           .map((e) => ConversationThread.fromJson(e as Map<String, dynamic>))
           .toList();
-      list.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      list.sort((a, b) {
+        if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+        return b.updatedAt.compareTo(a.updatedAt);
+      });
       return list;
     } catch (_) {
       return [];
@@ -67,19 +70,9 @@ class ChatRepository {
     required String question,
     required ProviderMode mode,
     String? lawFilter,
+    String lang = 'fr',
     required List<ChatMessage> history,
   }) async* {
-    if (mode == ProviderMode.offline) {
-      yield const ChatStreamEvent(
-        type: 'status',
-        statusMessage: 'Recherche 100 % hors ligne sur votre appareil…',
-      );
-      final payload = await _offlineRag.searchAndAnswer(question, lawFilter: lawFilter);
-      yield ChatStreamEvent(type: 'sources', sources: payload.sources);
-      yield ChatStreamEvent(type: 'done', payload: payload);
-      return;
-    }
-
     try {
       final apiHistory = history
           .where((m) => m.content.isNotEmpty)
@@ -90,8 +83,9 @@ class ChatRepository {
       var latestSources = <SourceItem>[];
       await for (final ev in _api.streamChat(
         question: question,
-        mode: mode,
+        mode: ProviderMode.online,
         lawFilter: lawFilter,
+        lang: lang,
         history: apiHistory,
       )) {
         final type = ev['type']?.toString() ?? '';
@@ -122,21 +116,12 @@ class ChatRepository {
         }
       }
     } catch (e) {
-      if (mode == ProviderMode.online) {
-        yield ChatStreamEvent(
-          type: 'error',
-          statusMessage: 'Serveur en ligne inaccessible ($e). Basculez en mode Auto ou Hors ligne.',
-        );
-        return;
-      }
-      // Fallback automatique sur le moteur hors ligne embarqué dans l'APK
-      yield const ChatStreamEvent(
-        type: 'status',
-        statusMessage: 'Serveur injoignable — recherche locale embarquée…',
+      yield ChatStreamEvent(
+        type: 'error',
+        statusMessage: lang == 'en'
+            ? 'Online AI server unreachable ($e). Please check your internet connection.'
+            : 'Serveur IA en ligne inaccessible ($e). Vérifiez votre connexion Internet.',
       );
-      final payload = await _offlineRag.searchAndAnswer(question, lawFilter: lawFilter);
-      yield ChatStreamEvent(type: 'sources', sources: payload.sources);
-      yield ChatStreamEvent(type: 'done', payload: payload);
     }
   }
 

@@ -96,6 +96,8 @@ def test_followup_contextualization():
     history = [{"role": "user", "content": "Quelqu'un a publié ma photo sur Facebook sans accord"}]
     q = contextualize_question("Et si la victime est mineure ?", history)
     assert "photo" in q and "mineure" in q
+    unrelated = contextualize_question("je t'aime", history)
+    assert unrelated == "je t'aime"
 
 
 def test_citation_verification():
@@ -140,8 +142,22 @@ def test_auth_register_login_and_profile(tmp_path):
     log = login_user("afi@example.bj", "secret123", db_path=db)
     assert log["user"]["nom"] == "KOUASSI"
 
-    updated = update_user_profile(reg["user"]["id"], "KOUASSI-B", "Afi", "2001-05-14", db_path=db)
+    updated = update_user_profile(reg["user"]["id"], "KOUASSI-B", "Afi", "2001-05-14", lang="en", db_path=db)
     assert updated["nom"] == "KOUASSI-B"
+    assert updated["lang"] == "en"
+
+
+def test_english_offline_retrieval_and_extractive_answer(real_index):
+    res = answer(
+        real_index,
+        "What is the penalty for cyber harassment by electronic message?",
+        mode="bm25",
+        provider_mode="offline",
+        lang="en",
+    )
+    assert res["refused"] is False
+    assert res["sources"]
+    assert "What Benin law says" in res["answer"] or "Penalties" in res["answer"]
 
 
 def test_eval_retrieval_offline_quality(real_index):
@@ -176,14 +192,17 @@ def test_fastapi_endpoints(tmp_path, monkeypatch):
                 "nom": "GNONHOSSOU",
                 "prenom": "Gildas",
                 "date_naissance": "2000-01-15",
+                "lang": "en",
             },
         )
         assert reg.status_code == 200
+        assert reg.json()["user"]["lang"] == "en"
         token = reg.json()["token"]
 
         me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
         assert me.status_code == 200
         assert me.json()["user"]["prenom"] == "Gildas"
+        assert me.json()["user"]["lang"] == "en"
 
         art = client.get("/api/articles/CODE-DU-NUMERIQUE/550")
         assert art.status_code == 200
@@ -194,6 +213,7 @@ def test_fastapi_endpoints(tmp_path, monkeypatch):
             json={
                 "question": "Quelle est la sanction du harcèlement par message électronique ?",
                 "provider_mode": "offline",
+                "lang": "fr",
                 "history": [],
             },
         )
@@ -201,3 +221,17 @@ def test_fastapi_endpoints(tmp_path, monkeypatch):
         body = chat.json()
         assert body["refused"] is False
         assert any(s["article"] == "550" for s in body["sources"])
+
+        chat_en = client.post(
+            "/api/chat",
+            json={
+                "question": "Someone published my photo on Facebook without consent",
+                "provider_mode": "offline",
+                "lang": "en",
+                "history": [],
+            },
+        )
+        assert chat_en.status_code == 200
+        body_en = chat_en.json()
+        assert body_en["refused"] is False
+        assert body_en["sources"]

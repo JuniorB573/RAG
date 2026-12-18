@@ -31,35 +31,62 @@ class OfflineRagService {
     'aux', 'ce', 'ces', 'que', 'qui', 'quoi', 'dans', 'par', 'pour', 'sur',
     'avec', 'est', 'sont', 'il', 'elle', 'ils', 'elles', 'on', 'se', 'sa',
     'son', 'ses', 'ou', 'ne', 'pas', 'plus', 'comment', 'quel', 'quelle',
+    'the', 'is', 'are', 'was', 'were', 'be', 'been', 'what', 'which', 'who',
+    'whom', 'when', 'where', 'why', 'how', 'if', 'my', 'your', 'his', 'her',
+    'their', 'our', 'this', 'that', 'these', 'those', 'and', 'or', 'for',
+    'with', 'without', 'under', 'benin', 'law', 'code', 'article', 'about',
+    'can', 'could', 'would', 'should', 'do', 'does', 'did', 'has', 'have',
+    'published', 'someone',
   };
 
   static const _legalSynonyms = <String, String>{
     'photo': 'image photographie representation personne lieu prive',
     'photos': 'image photographie representation personne lieu prive',
+    'picture': 'image photographie representation personne lieu prive',
+    'pictures': 'image photographie representation personne lieu prive',
+    'image': 'image photographie representation personne lieu prive',
     'video': 'image enregistrement captation transmission lieu prive',
     'filmer': 'fixer enregistrer transmettre image lieu prive consentement',
+    'film': 'fixer enregistrer transmettre image lieu prive consentement',
     'publier': 'transmettre diffuser publier reseau communication electronique',
+    'publish': 'transmettre diffuser publier reseau communication electronique',
     'facebook': 'reseau communication electronique systeme informatique internet',
     'whatsapp': 'communication electronique message systeme informatique',
     'reseaux': 'reseau communication electronique systeme informatique',
     'pirater': 'acces sans droit systeme informatique donnees maintien',
     'piratage': 'acces sans droit systeme informatique atteinte integrite',
+    'hack': 'acces sans droit systeme informatique donnees maintien atteinte',
+    'hacking': 'acces sans droit systeme informatique donnees maintien atteinte',
     'compte': 'systeme informatique donnees identification acces',
+    'account': 'systeme informatique donnees identification acces',
     'email': 'courrier electronique message donnees systeme informatique',
     'harcelement': 'harceler communication electronique contraindre intimider',
     'harceler': 'harceler communication electronique contraindre intimider',
+    'harassment': 'harceler communication electronique contraindre intimider',
+    'cyberbullying': 'harceler communication electronique contraindre intimider',
     'injure': 'injure diffamation infraction presse communication electronique',
     'diffamation': 'diffamation injure infraction presse communication electronique',
+    'defamation': 'diffamation injure infraction presse communication electronique',
     'fausse': 'fausse information nouvelle initie relaie',
+    'fake': 'fausse information nouvelle initie relaie',
     'usurpation': 'usurper identite tiers donnees identification',
     'identite': 'usurper identite donnees identification tiers',
+    'identity': 'usurper identite donnees identification tiers',
+    'privacy': 'vie privee image consentement donnees personnelles',
+    'consent': 'consentement accord image donnees personnelles',
     'supprimer': 'effacement suppression rectification donnees personnel',
     'effacer': 'effacement suppression rectification donnees personnel',
+    'delete': 'effacement suppression rectification donnees personnel',
     'signature': 'signature electronique certificat qualifie ecrit',
     'mineur': 'mineur enfant jeunesse pornographique',
+    'minor': 'mineur enfant jeunesse pornographique',
     'camera': 'videoprotection videosurveillance captation image donnees',
     'employeur': 'employeur responsable traitement lieu travail',
+    'employer': 'employeur responsable traitement lieu travail',
     'apdp': 'autorite protection donnees caractere personnel apdp',
+    'arcep': 'arcep autorite regulation communications electroniques poste',
+    'penalty': 'peine amende emprisonnement sanction',
+    'sanction': 'peine amende emprisonnement sanction',
   };
 
   final List<_ChunkEntry> _chunks = [];
@@ -178,6 +205,7 @@ class OfflineRagService {
   Future<ChatResponsePayload> searchAndAnswer(
     String question, {
     String? lawFilter,
+    String lang = 'fr',
   }) async {
     final sw = Stopwatch()..start();
     await ensureLoaded();
@@ -234,8 +262,9 @@ class OfflineRagService {
     if (ranked.isEmpty || (directArt == null && (ranked.first.value < 12.5 || bestOverlap < 2))) {
       sw.stop();
       return ChatResponsePayload(
-        answer:
-            "Je ne trouve pas de disposition correspondante dans les textes dont je dispose. Essayez de reformuler votre question ou consultez un professionnel du droit.",
+        answer: lang == 'en'
+            ? 'No matching legal provision was found in the embedded Benin legal corpus. Please rephrase your question or consult a legal professional.'
+            : "Je ne trouve pas de disposition correspondante dans les textes dont je dispose. Essayez de reformuler votre question ou consultez un professionnel du droit.",
         sources: const [],
         refused: true,
         provider: 'android_offline',
@@ -292,7 +321,7 @@ class OfflineRagService {
       }
     }
 
-    final answerText = _buildExtractiveSummary(sources);
+    final answerText = _buildExtractiveSummary(sources, lang: lang);
     sw.stop();
     return ChatResponsePayload(
       answer: answerText,
@@ -304,7 +333,7 @@ class OfflineRagService {
     );
   }
 
-  String _buildExtractiveSummary(List<SourceItem> sources) {
+  String _buildExtractiveSummary(List<SourceItem> sources, {String lang = 'fr'}) {
     final lawBullets = <String>[];
     final sanctionBullets = <String>[];
     final sanctionRe = RegExp(
@@ -319,7 +348,7 @@ class OfflineRagService {
       if (excerpt.length > 230) {
         excerpt = '${excerpt.substring(0, 229)}…';
       }
-      final tag = s.isCrossRef ? ' (renvoi)' : '';
+      final tag = s.isCrossRef ? (lang == 'en' ? ' (cross-ref)' : ' (renvoi)') : '';
       lawBullets.add('- **[${s.label}]**$tag : $excerpt');
 
       for (final sent in sents) {
@@ -329,21 +358,25 @@ class OfflineRagService {
       }
     }
 
+    final isEn = lang == 'en';
     final buf = StringBuffer()
-      ..writeln('### Ce que dit la loi\n')
+      ..writeln(isEn ? '### What Benin law states (French official text)\n' : '### Ce que dit la loi\n')
       ..writeln(lawBullets.join('\n\n'));
 
     if (sanctionBullets.isNotEmpty) {
       buf
-        ..writeln('\n### Sanctions ou délais prévus\n')
+        ..writeln(isEn ? '\n### Penalties or timelines\n' : '\n### Sanctions ou délais prévus\n')
         ..writeln(sanctionBullets.join('\n'));
     }
 
     buf
-      ..writeln('\n### À noter\n')
+      ..writeln(isEn ? '\n### Note\n' : '\n### À noter\n')
       ..writeln(
-        'Touchez les articles sources ci-dessous ou ouvrez la Bibliothèque des lois pour lire le texte intégral.\n\n'
-        "*Information générale, qui ne remplace pas l'avis d'un professionnel du droit.*",
+        isEn
+            ? 'Tap the cited articles below or open the Law Library to read the full text.\n\n'
+                '*General legal information only — does not replace professional legal advice.*'
+            : 'Touchez les articles sources ci-dessous ou ouvrez la Bibliothèque des lois pour lire le texte intégral.\n\n'
+                "*Information générale, qui ne remplace pas l'avis d'un professionnel du droit.*",
       );
     return buf.toString();
   }

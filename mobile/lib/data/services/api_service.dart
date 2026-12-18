@@ -34,6 +34,7 @@ class ApiService {
     required String nom,
     required String prenom,
     required String dateNaissance,
+    String lang = 'fr',
   }) async {
     final resp = await http
         .post(
@@ -45,6 +46,7 @@ class ApiService {
             'nom': nom,
             'prenom': prenom,
             'date_naissance': dateNaissance,
+            'lang': lang,
           }),
         )
         .timeout(const Duration(seconds: 6));
@@ -78,6 +80,7 @@ class ApiService {
     String? nom,
     String? prenom,
     String? dateNaissance,
+    String lang = 'fr',
   }) async {
     final resp = await http
         .post(
@@ -88,6 +91,7 @@ class ApiService {
             'nom': ?nom,
             'prenom': ?prenom,
             'date_naissance': ?dateNaissance,
+            'lang': lang,
           }),
         )
         .timeout(const Duration(seconds: 8));
@@ -103,6 +107,7 @@ class ApiService {
     required String nom,
     required String prenom,
     required String dateNaissance,
+    String? lang,
   }) async {
     final resp = await http
         .put(
@@ -115,6 +120,7 @@ class ApiService {
             'nom': nom,
             'prenom': prenom,
             'date_naissance': dateNaissance,
+            'lang': ?lang,
           }),
         )
         .timeout(const Duration(seconds: 6));
@@ -129,6 +135,7 @@ class ApiService {
     required String question,
     required ProviderMode mode,
     String? lawFilter,
+    String lang = 'fr',
     required List<Map<String, String>> history,
   }) async* {
     final client = http.Client();
@@ -139,6 +146,7 @@ class ApiService {
         'question': question,
         'provider_mode': mode.name,
         'law_filter': lawFilter,
+        'lang': lang,
         'history': history,
       });
 

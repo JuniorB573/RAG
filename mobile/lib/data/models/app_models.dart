@@ -9,6 +9,7 @@ class UserProfile {
     required this.dateNaissance,
     required this.authProvider,
     required this.profileComplete,
+    this.lang = 'fr',
     this.pendingSync = false,
   });
 
@@ -19,12 +20,14 @@ class UserProfile {
   final String dateNaissance;
   final String authProvider;
   final bool profileComplete;
+  final String lang;
   final bool pendingSync;
 
   factory UserProfile.fromJson(Map<String, dynamic> json) {
     final nom = (json['nom'] ?? '').toString();
     final prenom = (json['prenom'] ?? '').toString();
     final dob = (json['date_naissance'] ?? '').toString();
+    final rawLang = (json['lang'] ?? 'fr').toString().toLowerCase();
     return UserProfile(
       id: (json['id'] ?? '').toString(),
       email: (json['email'] ?? '').toString(),
@@ -34,6 +37,7 @@ class UserProfile {
       authProvider: (json['auth_provider'] ?? 'local').toString(),
       profileComplete: json['profile_complete'] == true ||
           (nom.isNotEmpty && prenom.isNotEmpty && dob.isNotEmpty),
+      lang: rawLang == 'en' ? 'en' : 'fr',
       pendingSync: json['pending_sync'] == true,
     );
   }
@@ -46,6 +50,7 @@ class UserProfile {
         'date_naissance': dateNaissance,
         'auth_provider': authProvider,
         'profile_complete': profileComplete,
+        'lang': lang,
         'pending_sync': pendingSync,
       };
 }
@@ -199,23 +204,27 @@ class ConversationThread {
     required this.title,
     required this.updatedAt,
     required this.messages,
+    this.pinned = false,
   });
 
   final String id;
   final String title;
   final int updatedAt;
   final List<ChatMessage> messages;
+  final bool pinned;
 
   ConversationThread copyWith({
     String? title,
     int? updatedAt,
     List<ChatMessage>? messages,
+    bool? pinned,
   }) =>
       ConversationThread(
         id: id,
         title: title ?? this.title,
         updatedAt: updatedAt ?? this.updatedAt,
         messages: messages ?? this.messages,
+        pinned: pinned ?? this.pinned,
       );
 
   factory ConversationThread.fromJson(Map<String, dynamic> json) =>
@@ -225,6 +234,7 @@ class ConversationThread {
         updatedAt: (json['updatedAt'] is num)
             ? (json['updatedAt'] as num).toInt()
             : 0,
+        pinned: json['pinned'] == true,
         messages: (json['messages'] as List<dynamic>? ?? [])
             .map((e) => ChatMessage.fromJson(e as Map<String, dynamic>))
             .toList(),
@@ -234,6 +244,7 @@ class ConversationThread {
         'id': id,
         'title': title,
         'updatedAt': updatedAt,
+        'pinned': pinned,
         'messages': messages.map((m) => m.toJson()).toList(),
       };
 }

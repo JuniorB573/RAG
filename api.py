@@ -75,6 +75,7 @@ class RegisterRequest(BaseModel):
     nom: str = Field(..., min_length=1)
     prenom: str = Field(..., min_length=1)
     date_naissance: str
+    lang: str = Field(default="fr", pattern="^(fr|en)$")
 
 
 class LoginRequest(BaseModel):
@@ -87,12 +88,14 @@ class GoogleAuthRequest(BaseModel):
     nom: str | None = None
     prenom: str | None = None
     date_naissance: str | None = None
+    lang: str = Field(default="fr", pattern="^(fr|en)$")
 
 
 class ProfileUpdateRequest(BaseModel):
     nom: str = Field(..., min_length=1)
     prenom: str = Field(..., min_length=1)
     date_naissance: str
+    lang: str | None = Field(default=None, pattern="^(fr|en)$")
 
 
 class HistoryTurn(BaseModel):
@@ -102,9 +105,10 @@ class HistoryTurn(BaseModel):
 
 class ChatRequest(BaseModel):
     question: str = Field(..., min_length=2, max_length=2000)
-    provider_mode: str = Field(default="auto", pattern="^(auto|online|offline)$")
+    provider_mode: str = Field(default="online", pattern="^(auto|online|offline)$")
     law_filter: str | None = None
     ollama_model: str | None = None
+    lang: str = Field(default="fr", pattern="^(fr|en)$")
     history: list[HistoryTurn] = Field(default_factory=list)
 
 
@@ -165,6 +169,7 @@ def auth_register(req: RegisterRequest):
             nom=req.nom,
             prenom=req.prenom,
             date_naissance=req.date_naissance,
+            lang=req.lang,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -186,6 +191,7 @@ def auth_google(req: GoogleAuthRequest):
             nom=req.nom,
             prenom=req.prenom,
             date_naissance=req.date_naissance,
+            lang=req.lang,
         )
     except ValueError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
@@ -204,6 +210,7 @@ def auth_update_profile(req: ProfileUpdateRequest, user: dict = Depends(_require
             nom=req.nom,
             prenom=req.prenom,
             date_naissance=req.date_naissance,
+            lang=req.lang,
         )
         return {"user": updated}
     except ValueError as exc:
@@ -236,6 +243,7 @@ def chat_sync(req: ChatRequest):
         law_filter=req.law_filter or None,
         history=history_dicts,
         ollama_model=req.ollama_model or None,
+        lang=req.lang,
     )
 
 
@@ -253,6 +261,7 @@ def chat_stream(req: ChatRequest):
                 law_filter=req.law_filter or None,
                 history=history_dicts,
                 ollama_model=req.ollama_model or None,
+                lang=req.lang,
             ):
                 yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
         except Exception as exc:

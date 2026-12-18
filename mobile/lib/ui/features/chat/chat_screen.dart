@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 import '../../../data/models/app_models.dart';
 import '../../core/clean_markdown.dart';
+import '../../core/i18n.dart';
 import '../../core/theme.dart';
 import '../auth/auth_view_model.dart';
 import '../library/law_library_screen.dart';
@@ -28,27 +31,116 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> {
   final _inputCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
-  bool _showLibrary = false;
+  final stt.SpeechToText _speech = stt.SpeechToText();
+  final FlutterTts _tts = FlutterTts();
 
-  static const _suggestions = [
-    "Ma photo a été publiée sur Facebook sans mon accord",
-    "Sanction du harcèlement par message électronique",
-    "Piratage d'un compte email ou système informatique",
-    "Que change la loi n° 2020-35 pour l'APDP et l'ARCEP ?",
-  ];
+  bool _showLibrary = false;
+  bool _profileMenuOpen = false;
+  bool _langSubmenuOpen = false;
+  bool _speechAvailable = false;
+  bool _isListening = false;
+  String? _speakingMessageId;
+  String _dictationBase = '';
 
   @override
   void initState() {
     super.initState();
     final uid = widget.authViewModel.session?.user.id ?? 'guest';
     widget.chatViewModel.initForUser(uid);
+    _initVoice();
+  }
+
+  Future<void> _initVoice() async {
+    _tts.setCompletionHandler(() {
+      if (mounted) setState(() => _speakingMessageId = null);
+    });
+    _tts.setCancelHandler(() {
+      if (mounted) setState(() => _speakingMessageId = null);
+    });
+    _tts.setErrorHandler((_) {
+      if (mounted) setState(() => _speakingMessageId = null);
+    });
+    try {
+      await _tts.setSpeechRate(0.5);
+    } catch (_) {}
   }
 
   @override
   void dispose() {
+    _speech.stop();
+    _tts.stop();
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _toggleDictation() async {
+    final lang = widget.authViewModel.lang;
+    final t = AppStrings.of(lang);
+
+    if (_isListening) {
+      await _speech.stop();
+      if (mounted) setState(() => _isListening = false);
+      return;
+    }
+
+    if (!_speechAvailable) {
+      _speechAvailable = await _speech.initialize(
+        onStatus: (status) {
+          if ((status == 'done' || status == 'notListening') && mounted) {
+            setState(() => _isListening = false);
+          }
+        },
+        onError: (_) {
+          if (mounted) setState(() => _isListening = false);
+        },
+      );
+    }
+
+    if (!_speechAvailable) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(t.micUnavailable)),
+      );
+      return;
+    }
+
+    _dictationBase = _inputCtrl.text.trim();
+    final localeId = lang == 'en' ? 'en_US' : 'fr_FR';
+    setState(() => _isListening = true);
+    await _speech.listen(
+      localeId: localeId,
+      onResult: (result) {
+        final spoken = result.recognizedWords.trim();
+        final combined = _dictationBase.isEmpty
+            ? spoken
+            : '$_dictationBase $spoken';
+        _inputCtrl.value = TextEditingValue(
+          text: combined,
+          selection: TextSelection.collapsed(offset: combined.length),
+        );
+        if (result.finalResult && mounted) {
+          setState(() => _isListening = false);
+        }
+      },
+    );
+  }
+
+  Future<void> _toggleSpeakMessage(ChatMessage msg) async {
+    if (_speakingMessageId == msg.id) {
+      await _tts.stop();
+      if (mounted) setState(() => _speakingMessageId = null);
+      return;
+    }
+    await _tts.stop();
+    final clean = stripMarkdownForSpeech(msg.content);
+    if (clean.isEmpty) return;
+
+    final lang = widget.authViewModel.lang;
+    await _tts.setLanguage(lang == 'en' ? 'en-US' : 'fr-FR');
+    await _tts.setPitch(1.0);
+    if (mounted) setState(() => _speakingMessageId = msg.id);
+    await _tts.speak(clean);
   }
 
   void _scrollToBottom() {
@@ -109,48 +201,109 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  Future<void> _openRenameDialog(ConversationThread thread) async {
+    final lang = widget.authViewModel.lang;
+    final t = AppStrings.of(lang);
+    final ctrl = TextEditingController(text: thread.title);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(t.renameTitle),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: InputDecoration(labelText: t.renameHint),
+          onSubmitted: (_) async {
+            await widget.chatViewModel.renameThread(thread.id, ctrl.text);
+            if (ctx.mounted) Navigator.pop(ctx);
+          },
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(t.close)),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.emerald),
+            onPressed: () async {
+              await widget.chatViewModel.renameThread(thread.id, ctrl.text);
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: Text(t.save),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _openProfileDialog() async {
     final user = widget.authViewModel.session!.user;
     final nomCtrl = TextEditingController(text: user.nom);
     final prenomCtrl = TextEditingController(text: user.prenom);
     final dobCtrl = TextEditingController(text: user.dateNaissance);
+    var selectedLang = widget.authViewModel.lang;
 
     await showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Mon profil'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(controller: nomCtrl, decoration: const InputDecoration(labelText: 'Nom')),
-              const SizedBox(height: 10),
-              TextField(controller: prenomCtrl, decoration: const InputDecoration(labelText: 'Prénom')),
-              const SizedBox(height: 10),
-              TextField(
-                controller: dobCtrl,
-                decoration: const InputDecoration(labelText: 'Date de naissance (AAAA-MM-JJ)'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final t = AppStrings.of(selectedLang);
+          return AlertDialog(
+            title: Text(t.myProfile),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(controller: nomCtrl, decoration: InputDecoration(labelText: t.lastName)),
+                  const SizedBox(height: 10),
+                  TextField(controller: prenomCtrl, decoration: InputDecoration(labelText: t.firstName)),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: dobCtrl,
+                    decoration: InputDecoration(labelText: t.birthDate),
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String>(
+                    initialValue: selectedLang,
+                    decoration: InputDecoration(labelText: t.languageLabel),
+                    items: const [
+                      DropdownMenuItem(value: 'fr', child: Text('Français')),
+                      DropdownMenuItem(value: 'en', child: Text('English')),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDialogState(() => selectedLang = v);
+                    },
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: Text(t.close)),
+              FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: AppTheme.emerald),
+                onPressed: () async {
+                  await widget.authViewModel.completeOrUpdateProfile(
+                    nom: nomCtrl.text,
+                    prenom: prenomCtrl.text,
+                    dateNaissance: dobCtrl.text,
+                    lang: selectedLang,
+                  );
+                  if (ctx.mounted) Navigator.pop(ctx);
+                },
+                child: Text(t.save),
               ),
             ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Fermer')),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: AppTheme.emerald),
-            onPressed: () async {
-              await widget.authViewModel.completeOrUpdateProfile(
-                nom: nomCtrl.text,
-                prenom: prenomCtrl.text,
-                dateNaissance: dobCtrl.text,
-              );
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-            child: const Text('Enregistrer'),
-          ),
-        ],
+          );
+        },
       ),
     );
+  }
+
+  void _sendCurrentQuestion() {
+    if (_isListening) {
+      _speech.stop();
+      setState(() => _isListening = false);
+    }
+    final txt = _inputCtrl.text;
+    _inputCtrl.clear();
+    widget.chatViewModel.sendQuestion(txt, lang: widget.authViewModel.lang);
   }
 
   @override
@@ -161,32 +314,48 @@ class _ChatScreenState extends State<ChatScreen> {
         final vm = widget.chatViewModel;
         final authVm = widget.authViewModel;
         final user = authVm.session!.user;
+        final lang = authVm.lang;
+        final t = AppStrings.of(lang);
         if (!_showLibrary) _scrollToBottom();
 
-        final activeThreadTitle = _showLibrary
-            ? 'Bibliothèque des lois'
+        final activeThread = _showLibrary
+            ? null
             : vm.threads
                 .cast<ConversationThread?>()
-                .firstWhere((t) => t?.id == vm.activeThreadId, orElse: () => null)
-                ?.title ??
-                'CodeNum BJ';
+                .firstWhere((th) => th?.id == vm.activeThreadId, orElse: () => null);
+        final activeThreadTitle =
+            _showLibrary ? t.lawLibrary : (activeThread?.title ?? 'CodeNum BJ');
 
         return Scaffold(
           appBar: AppBar(
-            title: Text(
-              activeThreadTitle,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            title: GestureDetector(
+              onTap: activeThread == null ? null : () => _openRenameDialog(activeThread),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      activeThreadTitle,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  if (activeThread != null) ...[
+                    const SizedBox(width: 6),
+                    const Icon(Icons.edit_outlined, size: 15, color: Colors.grey),
+                  ],
+                ],
+              ),
             ),
             actions: [
               IconButton(
                 icon: Icon(widget.isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined),
                 onPressed: widget.onToggleTheme,
-                tooltip: 'Thème',
+                tooltip: t.themeTooltip,
               ),
               Padding(
                 padding: const EdgeInsets.only(right: 12),
-                child: StatusPill(isOnline: authVm.serverOnline),
+                child: StatusPill(isOnline: authVm.serverOnline, lang: lang),
               ),
             ],
           ),
@@ -219,9 +388,13 @@ class _ChatScreenState extends State<ChatScreen> {
                           selected: !_showLibrary && vm.messages.isEmpty,
                           selectedTileColor: AppTheme.emerald.withValues(alpha: 0.16),
                           leading: const Icon(Icons.add_comment_outlined),
-                          title: const Text('Nouvelle discussion', style: TextStyle(fontSize: 14)),
+                          title: Text(t.newChat, style: const TextStyle(fontSize: 14)),
                           onTap: () {
-                            setState(() => _showLibrary = false);
+                            _tts.stop();
+                            setState(() {
+                              _showLibrary = false;
+                              _speakingMessageId = null;
+                            });
                             vm.startNewChat();
                             Navigator.pop(context);
                           },
@@ -231,34 +404,38 @@ class _ChatScreenState extends State<ChatScreen> {
                           selected: _showLibrary,
                           selectedTileColor: AppTheme.emerald.withValues(alpha: 0.16),
                           leading: const Icon(Icons.menu_book_outlined),
-                          title: const Text('Bibliothèque des lois', style: TextStyle(fontSize: 14)),
+                          title: Text(t.lawLibrary, style: const TextStyle(fontSize: 14)),
                           onTap: () {
-                            setState(() => _showLibrary = true);
+                            _tts.stop();
+                            setState(() {
+                              _showLibrary = true;
+                              _speakingMessageId = null;
+                            });
                             Navigator.pop(context);
                           },
                         ),
                       ],
                     ),
                   ),
-                  const Padding(
-                    padding: EdgeInsets.fromLTRB(18, 14, 18, 6),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 14, 18, 6),
                     child: Align(
                       alignment: Alignment.centerLeft,
                       child: Text(
-                        'RÉCENTS',
-                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.grey),
+                        t.recents,
+                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.grey),
                       ),
                     ),
                   ),
                   Expanded(
                     child: vm.threads.isEmpty
-                        ? const Padding(
-                            padding: EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+                        ? Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
                             child: Align(
                               alignment: Alignment.topLeft,
                               child: Text(
-                                'Aucune discussion enregistrée',
-                                style: TextStyle(fontSize: 12, color: Colors.grey),
+                                t.noThreads,
+                                style: const TextStyle(fontSize: 12, color: Colors.grey),
                               ),
                             ),
                           )
@@ -266,76 +443,238 @@ class _ChatScreenState extends State<ChatScreen> {
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                             itemCount: vm.threads.length,
                             itemBuilder: (_, i) {
-                              final t = vm.threads[i];
-                              final selected = !_showLibrary && t.id == vm.activeThreadId;
+                              final th = vm.threads[i];
+                              final selected = !_showLibrary && th.id == vm.activeThreadId;
                               return ListTile(
                                 dense: true,
                                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                                 selected: selected,
                                 selectedTileColor: Colors.grey.withValues(alpha: 0.14),
-                                leading: const Icon(Icons.chat_bubble_outline, size: 17),
+                                leading: Icon(
+                                  th.pinned
+                                      ? Icons.push_pin_outlined
+                                      : Icons.chat_bubble_outline,
+                                  size: 17,
+                                  color: th.pinned ? AppTheme.emeraldLight : null,
+                                ),
                                 title: Text(
-                                  t.title,
+                                  th.title,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(fontSize: 13),
                                 ),
-                                trailing: IconButton(
-                                  icon: const Icon(Icons.delete_outline, size: 17),
-                                  onPressed: () => vm.deleteThread(t.id),
+                                trailing: PopupMenuButton<String>(
+                                  icon: const Icon(Icons.more_horiz, size: 18),
+                                  onSelected: (action) {
+                                    if (action == 'pin') {
+                                      vm.togglePinThread(th.id);
+                                    } else if (action == 'rename') {
+                                      _openRenameDialog(th);
+                                    } else if (action == 'delete') {
+                                      vm.deleteThread(th.id);
+                                    }
+                                  },
+                                  itemBuilder: (_) => [
+                                    PopupMenuItem(
+                                      value: 'pin',
+                                      child: Row(
+                                        children: [
+                                          const Icon(Icons.push_pin_outlined, size: 17),
+                                          const SizedBox(width: 10),
+                                          Text(th.pinned ? t.unpin : t.pin),
+                                        ],
+                                      ),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'rename',
+                                      child: Row(
+                                        children: [
+                                          const Icon(Icons.edit_outlined, size: 17),
+                                          const SizedBox(width: 10),
+                                          Text(t.rename),
+                                        ],
+                                      ),
+                                    ),
+                                    const PopupMenuDivider(),
+                                    PopupMenuItem(
+                                      value: 'delete',
+                                      child: Row(
+                                        children: [
+                                          const Icon(Icons.delete_outline, size: 17, color: Colors.redAccent),
+                                          const SizedBox(width: 10),
+                                          Text(
+                                            t.deleteChat,
+                                            style: const TextStyle(color: Colors.redAccent),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
                                 ),
                                 onTap: () {
-                                  setState(() => _showLibrary = false);
-                                  vm.openThread(t);
+                                  _tts.stop();
+                                  setState(() {
+                                    _showLibrary = false;
+                                    _speakingMessageId = null;
+                                  });
+                                  vm.openThread(th);
                                   Navigator.pop(context);
                                 },
                               );
                             },
                           ),
                   ),
-                  const Divider(height: 1),
-                  Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Row(
-                      children: [
-                        CircleAvatar(
-                          radius: 17,
-                          backgroundColor: AppTheme.emerald.withValues(alpha: 0.2),
-                          child: const Icon(Icons.person, size: 18, color: AppTheme.emeraldLight),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '${user.prenom} ${user.nom}',
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                              ),
-                              Text(
-                                user.email,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 11, color: Colors.grey),
-                              ),
-                            ],
+                  if (_profileMenuOpen)
+                    Container(
+                      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).cardTheme.color,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: Colors.grey.withValues(alpha: 0.25)),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ListTile(
+                            dense: true,
+                            leading: const Icon(Icons.settings_outlined, size: 19),
+                            title: Text(t.settings, style: const TextStyle(fontSize: 13.5)),
+                            onTap: () {
+                              setState(() {
+                                _profileMenuOpen = false;
+                                _langSubmenuOpen = false;
+                              });
+                              Navigator.pop(context);
+                              _openProfileDialog();
+                            },
                           ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.settings_outlined, size: 19),
-                          onPressed: () {
-                            Navigator.pop(context);
-                            _openProfileDialog();
-                          },
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.logout, size: 19, color: Colors.redAccent),
-                          onPressed: () {
-                            Navigator.pop(context);
-                            authVm.logout();
-                          },
-                        ),
-                      ],
+                          ListTile(
+                            dense: true,
+                            leading: const Icon(Icons.language, size: 19),
+                            title: Text(t.languageLabel, style: const TextStyle(fontSize: 13.5)),
+                            trailing: Icon(
+                              _langSubmenuOpen ? Icons.keyboard_arrow_down : Icons.chevron_right,
+                              size: 18,
+                            ),
+                            onTap: () {
+                              setState(() => _langSubmenuOpen = !_langSubmenuOpen);
+                            },
+                          ),
+                          if (_langSubmenuOpen)
+                            Padding(
+                              padding: const EdgeInsets.only(left: 24, right: 8, bottom: 6),
+                              child: Column(
+                                children: [
+                                  ListTile(
+                                    dense: true,
+                                    visualDensity: VisualDensity.compact,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    selected: lang == 'fr',
+                                    selectedTileColor: AppTheme.emerald.withValues(alpha: 0.16),
+                                    title: const Text('Français', style: TextStyle(fontSize: 13)),
+                                    trailing: lang == 'fr'
+                                        ? const Icon(Icons.check, size: 16, color: AppTheme.emeraldLight)
+                                        : null,
+                                    onTap: () {
+                                      _tts.stop();
+                                      setState(() {
+                                        _speakingMessageId = null;
+                                        _langSubmenuOpen = false;
+                                        _profileMenuOpen = false;
+                                      });
+                                      authVm.setLang('fr');
+                                    },
+                                  ),
+                                  ListTile(
+                                    dense: true,
+                                    visualDensity: VisualDensity.compact,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    selected: lang == 'en',
+                                    selectedTileColor: AppTheme.emerald.withValues(alpha: 0.16),
+                                    title: const Text('English', style: TextStyle(fontSize: 13)),
+                                    trailing: lang == 'en'
+                                        ? const Icon(Icons.check, size: 16, color: AppTheme.emeraldLight)
+                                        : null,
+                                    onTap: () {
+                                      _tts.stop();
+                                      setState(() {
+                                        _speakingMessageId = null;
+                                        _langSubmenuOpen = false;
+                                        _profileMenuOpen = false;
+                                      });
+                                      authVm.setLang('en');
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ),
+                          const Divider(height: 1),
+                          ListTile(
+                            dense: true,
+                            leading: const Icon(Icons.logout, size: 19, color: Colors.redAccent),
+                            title: Text(
+                              t.logout,
+                              style: const TextStyle(fontSize: 13.5, color: Colors.redAccent),
+                            ),
+                            onTap: () {
+                              _tts.stop();
+                              setState(() {
+                                _profileMenuOpen = false;
+                                _langSubmenuOpen = false;
+                              });
+                              Navigator.pop(context);
+                              authVm.logout();
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  const Divider(height: 1),
+                  InkWell(
+                    onTap: () {
+                      setState(() {
+                        _profileMenuOpen = !_profileMenuOpen;
+                        _langSubmenuOpen = false;
+                      });
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 17,
+                            backgroundColor: AppTheme.emerald.withValues(alpha: 0.2),
+                            child: const Icon(Icons.person, size: 18, color: AppTheme.emeraldLight),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '${user.prenom} ${user.nom}',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                                ),
+                                Text(
+                                  user.email,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 11, color: Colors.grey),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Icon(
+                            _profileMenuOpen ? Icons.keyboard_arrow_down : Icons.unfold_more,
+                            size: 19,
+                            color: Colors.grey,
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ],
@@ -345,12 +684,14 @@ class _ChatScreenState extends State<ChatScreen> {
           body: _showLibrary
               ? LawLibraryView(
                   chatViewModel: vm,
+                  lang: lang,
                   onAskArticle: (law, art) {
                     setState(() => _showLibrary = false);
                     vm.setLawFilter(law.id);
-                    vm.sendQuestion(
-                      'Explique-moi simplement l\'article ${art.article} de la ${law.badge} (${law.title}).',
-                    );
+                    final prompt = lang == 'en'
+                        ? 'Simply explain Article ${art.article} of ${law.badge} (${law.title}).'
+                        : 'Explique-moi simplement l\'article ${art.article} de la ${law.badge} (${law.title}).';
+                    vm.sendQuestion(prompt, lang: lang);
                   },
                 )
               : Column(
@@ -369,25 +710,25 @@ class _ChatScreenState extends State<ChatScreen> {
                                 ),
                                 const SizedBox(height: 16),
                                 Text(
-                                  'Bonjour ${user.prenom},\ncomment puis-je vous aider ?',
+                                  t.welcomeTitle(user.prenom),
                                   textAlign: TextAlign.center,
                                   style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600, height: 1.25),
                                 ),
                                 const SizedBox(height: 8),
-                                const Text(
-                                  'Posez votre question sur le droit du numérique ou le Code pénal du Bénin.',
+                                Text(
+                                  t.welcomeSubtitle,
                                   textAlign: TextAlign.center,
-                                  style: TextStyle(fontSize: 13, color: Colors.grey),
+                                  style: const TextStyle(fontSize: 13, color: Colors.grey),
                                 ),
                                 const SizedBox(height: 22),
-                                for (final s in _suggestions)
+                                for (final s in t.suggestions)
                                   Padding(
                                     padding: const EdgeInsets.only(bottom: 8),
                                     child: Card(
                                       child: ListTile(
                                         title: Text(s, style: const TextStyle(fontSize: 13.5)),
                                         trailing: const Icon(Icons.arrow_forward_ios, size: 14),
-                                        onTap: () => vm.sendQuestion(s),
+                                        onTap: () => vm.sendQuestion(s, lang: lang),
                                       ),
                                     ),
                                   ),
@@ -426,6 +767,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                   );
                                 }
 
+                                final isSpeaking = _speakingMessageId == m.id;
                                 return Padding(
                                   padding: const EdgeInsets.only(bottom: 18),
                                   child: Row(
@@ -443,8 +785,25 @@ class _ChatScreenState extends State<ChatScreen> {
                                             CleanMarkdownText(
                                               text: m.content.isEmpty && vm.loading ? '…' : m.content,
                                             ),
+                                            if (m.content.isNotEmpty) ...[
+                                              const SizedBox(height: 8),
+                                              ActionChip(
+                                                avatar: Icon(
+                                                  isSpeaking
+                                                      ? Icons.stop_circle_outlined
+                                                      : Icons.volume_up_outlined,
+                                                  size: 16,
+                                                  color: isSpeaking ? Colors.redAccent : AppTheme.emeraldLight,
+                                                ),
+                                                label: Text(
+                                                  isSpeaking ? t.stopListen : t.listen,
+                                                  style: const TextStyle(fontSize: 11.5),
+                                                ),
+                                                onPressed: () => _toggleSpeakMessage(m),
+                                              ),
+                                            ],
                                             if (m.sources.isNotEmpty) ...[
-                                              const SizedBox(height: 10),
+                                              const SizedBox(height: 8),
                                               Wrap(
                                                 spacing: 6,
                                                 runSpacing: 6,
@@ -460,7 +819,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                                       ),
                                                       label: Text(
                                                         src.isCrossRef
-                                                            ? '${src.label} (renvoi)'
+                                                            ? '${src.label} (${t.crossRefTag})'
                                                             : src.label,
                                                         style: const TextStyle(fontSize: 11),
                                                       ),
@@ -508,27 +867,32 @@ class _ChatScreenState extends State<ChatScreen> {
                                 child: TextField(
                                   controller: _inputCtrl,
                                   textInputAction: TextInputAction.send,
-                                  onSubmitted: (v) {
-                                    _inputCtrl.clear();
-                                    vm.sendQuestion(v);
-                                  },
-                                  decoration: const InputDecoration(
-                                    hintText: 'Posez votre question à CodeNum BJ…',
-                                    contentPadding:
-                                        EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                                  onSubmitted: (_) => _sendCurrentQuestion(),
+                                  decoration: InputDecoration(
+                                    hintText: t.inputHint,
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 12,
+                                    ),
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 8),
+                              const SizedBox(width: 6),
+                              IconButton.outlined(
+                                tooltip: _isListening ? t.stopDictate : t.dictate,
+                                style: _isListening
+                                    ? IconButton.styleFrom(
+                                        backgroundColor: Colors.redAccent.withValues(alpha: 0.16),
+                                        foregroundColor: Colors.redAccent,
+                                      )
+                                    : null,
+                                onPressed: vm.loading ? null : _toggleDictation,
+                                icon: Icon(_isListening ? Icons.mic_off : Icons.mic),
+                              ),
+                              const SizedBox(width: 6),
                               IconButton.filled(
                                 style: IconButton.styleFrom(backgroundColor: AppTheme.emerald),
-                                onPressed: vm.loading
-                                    ? null
-                                    : () {
-                                        final txt = _inputCtrl.text;
-                                        _inputCtrl.clear();
-                                        vm.sendQuestion(txt);
-                                      },
+                                onPressed: vm.loading ? null : _sendCurrentQuestion,
                                 icon: const Icon(Icons.send, color: Colors.white),
                               ),
                             ],
@@ -540,22 +904,22 @@ class _ChatScreenState extends State<ChatScreen> {
                             decoration: const InputDecoration(
                               contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                             ),
-                            items: const [
-                              DropdownMenuItem(value: '', child: Text('Toutes les lois (2017-20, 2020-35, Code pénal)', style: TextStyle(fontSize: 12))),
-                              DropdownMenuItem(value: 'CODE-DU-NUMERIQUE', child: Text('Loi 2017-20 · Code du numérique', style: TextStyle(fontSize: 12))),
-                              DropdownMenuItem(value: 'LOI-2020-35-CODE-NUMERIQUE', child: Text('Loi 2020-35 · Modification Code du numérique', style: TextStyle(fontSize: 12))),
-                              DropdownMenuItem(value: 'le-nouveau-code-penal-2018', child: Text('Loi 2018-16 · Code pénal', style: TextStyle(fontSize: 12))),
+                            items: [
+                              DropdownMenuItem(value: '', child: Text(t.allLaws, style: const TextStyle(fontSize: 12))),
+                              DropdownMenuItem(value: 'CODE-DU-NUMERIQUE', child: Text(t.law2017, style: const TextStyle(fontSize: 12))),
+                              DropdownMenuItem(value: 'LOI-2020-35-CODE-NUMERIQUE', child: Text(t.law2020, style: const TextStyle(fontSize: 12))),
+                              DropdownMenuItem(value: 'le-nouveau-code-penal-2018', child: Text(t.law2018, style: const TextStyle(fontSize: 12))),
                             ],
                             onChanged: vm.setLawFilter,
                           ),
                         ],
                       ),
                     ),
-                    const Padding(
-                      padding: EdgeInsets.fromLTRB(12, 2, 12, 8),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
                       child: Text(
-                        'Information générale uniquement — ne remplace pas un professionnel du droit.',
-                        style: TextStyle(fontSize: 10, color: Colors.grey),
+                        t.footerDisclaimer,
+                        style: const TextStyle(fontSize: 10, color: Colors.grey),
                       ),
                     ),
                   ],

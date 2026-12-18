@@ -105,13 +105,17 @@ class AppTheme {
 }
 
 class StatusPill extends StatelessWidget {
-  const StatusPill({super.key, required this.isOnline});
+  const StatusPill({super.key, required this.isOnline, this.lang = 'fr'});
 
   final bool isOnline;
+  final String lang;
 
   @override
   Widget build(BuildContext context) {
     final color = isOnline ? const Color(0xFF10B981) : const Color(0xFFF59E0B);
+    final label = isOnline
+        ? (lang == 'en' ? 'Online' : 'En ligne')
+        : (lang == 'en' ? 'Offline' : 'Hors ligne');
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
@@ -129,7 +133,7 @@ class StatusPill extends StatelessWidget {
           ),
           const SizedBox(width: 6),
           Text(
-            isOnline ? 'En ligne' : 'Hors ligne',
+            label,
             style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color),
           ),
         ],

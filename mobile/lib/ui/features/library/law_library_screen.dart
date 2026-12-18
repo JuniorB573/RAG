@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../data/models/app_models.dart';
+import '../../core/i18n.dart';
 import '../../core/theme.dart';
 import '../chat/chat_view_model.dart';
 
@@ -18,35 +19,52 @@ class LawInfo {
   final String subtitle;
 }
 
-const kLawCatalog = [
-  LawInfo(
-    id: 'CODE-DU-NUMERIQUE',
-    badge: 'Loi 2017-20',
-    title: 'Code du numérique en République du Bénin',
-    subtitle: 'Réseaux, données personnelles, cybercriminalité, écrits électroniques',
-  ),
-  LawInfo(
-    id: 'LOI-2020-35-CODE-NUMERIQUE',
-    badge: 'Loi 2020-35',
-    title: 'Loi modifiant le Code du numérique',
-    subtitle: 'Réforme de l’ARCEP, de l’APDP et dispositions transitoires (2021)',
-  ),
-  LawInfo(
-    id: 'le-nouveau-code-penal-2018',
-    badge: 'Loi 2018-16',
-    title: 'Code pénal en République du Bénin',
-    subtitle: 'Infractions générales, vie privée et infractions informatiques',
-  ),
-];
+List<LawInfo> lawCatalogFor(String lang) {
+  final isEn = lang == 'en';
+  return [
+    LawInfo(
+      id: 'CODE-DU-NUMERIQUE',
+      badge: isEn ? 'Law 2017-20' : 'Loi 2017-20',
+      title: isEn
+          ? 'Digital Code of the Republic of Benin'
+          : 'Code du numérique en République du Bénin',
+      subtitle: isEn
+          ? 'Networks, personal data, cybercrime, electronic records'
+          : 'Réseaux, données personnelles, cybercriminalité, écrits électroniques',
+    ),
+    LawInfo(
+      id: 'LOI-2020-35-CODE-NUMERIQUE',
+      badge: isEn ? 'Law 2020-35' : 'Loi 2020-35',
+      title: isEn
+          ? 'Law Amending the Digital Code'
+          : 'Loi modifiant le Code du numérique',
+      subtitle: isEn
+          ? 'ARCEP & APDP reform and transitional provisions (2021)'
+          : 'Réforme de l’ARCEP, de l’APDP et dispositions transitoires (2021)',
+    ),
+    LawInfo(
+      id: 'le-nouveau-code-penal-2018',
+      badge: isEn ? 'Law 2018-16' : 'Loi 2018-16',
+      title: isEn
+          ? 'Penal Code of the Republic of Benin'
+          : 'Code pénal en République du Bénin',
+      subtitle: isEn
+          ? 'General offenses, privacy and computer crimes'
+          : 'Infractions générales, vie privée et infractions informatiques',
+    ),
+  ];
+}
 
 class LawLibraryView extends StatefulWidget {
   const LawLibraryView({
     super.key,
     required this.chatViewModel,
+    required this.lang,
     required this.onAskArticle,
   });
 
   final ChatViewModel chatViewModel;
+  final String lang;
   final void Function(LawInfo law, SourceItem article) onAskArticle;
 
   @override
@@ -54,7 +72,7 @@ class LawLibraryView extends StatefulWidget {
 }
 
 class _LawLibraryViewState extends State<LawLibraryView> {
-  String _selectedLawId = kLawCatalog[1].id;
+  String _selectedLawId = 'LOI-2020-35-CODE-NUMERIQUE';
   List<SourceItem> _articles = [];
   bool _loading = true;
   String _query = '';
@@ -79,6 +97,7 @@ class _LawLibraryViewState extends State<LawLibraryView> {
   }
 
   void _openArticleReader(LawInfo law, SourceItem item) {
+    final t = AppStrings.of(widget.lang);
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -108,7 +127,7 @@ class _LawLibraryViewState extends State<LawLibraryView> {
                       Navigator.pop(ctx);
                       widget.onAskArticle(law, item);
                     },
-                    child: const Text('Expliquer', style: TextStyle(fontSize: 12)),
+                    child: Text(t.explainBtn, style: const TextStyle(fontSize: 12)),
                   ),
                 ],
               ),
@@ -135,7 +154,9 @@ class _LawLibraryViewState extends State<LawLibraryView> {
 
   @override
   Widget build(BuildContext context) {
-    final law = kLawCatalog.firstWhere((l) => l.id == _selectedLawId);
+    final t = AppStrings.of(widget.lang);
+    final catalog = lawCatalogFor(widget.lang);
+    final law = catalog.firstWhere((l) => l.id == _selectedLawId);
     final q = _query.trim().toLowerCase();
     final filtered = q.isEmpty
         ? _articles.take(100).toList()
@@ -154,10 +175,10 @@ class _LawLibraryViewState extends State<LawLibraryView> {
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            itemCount: kLawCatalog.length,
+            itemCount: catalog.length,
             separatorBuilder: (_, _) => const SizedBox(width: 10),
             itemBuilder: (_, i) {
-              final item = kLawCatalog[i];
+              final item = catalog[i];
               final active = item.id == _selectedLawId;
               return GestureDetector(
                 onTap: () => _loadLaw(item.id),
@@ -204,7 +225,7 @@ class _LawLibraryViewState extends State<LawLibraryView> {
           child: TextField(
             onChanged: (v) => setState(() => _query = v),
             decoration: InputDecoration(
-              hintText: 'Rechercher un article ou mot-clé (${law.badge})…',
+              hintText: t.searchHint(law.badge),
               prefixIcon: const Icon(Icons.search),
               contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             ),
@@ -215,7 +236,7 @@ class _LawLibraryViewState extends State<LawLibraryView> {
           child: Row(
             children: [
               Text(
-                '${filtered.length} article(s) sur ${_articles.length}',
+                t.articlesShown(filtered.length, _articles.length),
                 style: const TextStyle(fontSize: 12, color: Colors.grey),
               ),
             ],

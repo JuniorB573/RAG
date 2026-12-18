@@ -1,4 +1,4 @@
-import { UserProfile } from "./types";
+import { AppLang, UserProfile } from "./types";
 
 const SESSION_KEY = "lexbenin_session_v1";
 const LOCAL_USERS_KEY = "lexbenin_local_users_v1";
@@ -11,6 +11,7 @@ interface LocalUserRecord {
   nom: string;
   prenom: string;
   date_naissance: string;
+  lang?: AppLang;
   pending_sync?: boolean;
 }
 
@@ -67,6 +68,7 @@ export async function cacheCredentialsLocally(params: {
   nom: string;
   prenom: string;
   date_naissance: string;
+  lang?: AppLang;
   pending_sync?: boolean;
 }) {
   const email = params.email.trim().toLowerCase();
@@ -87,6 +89,7 @@ export async function cacheCredentialsLocally(params: {
     nom: params.nom.trim(),
     prenom: params.prenom.trim(),
     date_naissance: params.date_naissance,
+    lang: params.lang || (existingIdx >= 0 ? users[existingIdx].lang : "fr") || "fr",
     pending_sync: params.pending_sync,
   };
   if (existingIdx >= 0) {
@@ -103,6 +106,7 @@ export async function registerOfflineUser(params: {
   nom: string;
   prenom: string;
   date_naissance: string;
+  lang?: AppLang;
 }): Promise<StoredSession> {
   const email = params.email.trim().toLowerCase();
   if (!email.includes("@")) throw new Error("Adresse email invalide.");
@@ -116,7 +120,8 @@ export async function registerOfflineUser(params: {
     throw new Error("Un compte local existe déjà avec cet email.");
   }
   const id = `local-${Date.now()}`;
-  await cacheCredentialsLocally({ ...params, id, pending_sync: true });
+  const lang: AppLang = params.lang === "en" ? "en" : "fr";
+  await cacheCredentialsLocally({ ...params, id, lang, pending_sync: true });
 
   const session: StoredSession = {
     token: `offline-${id}`,
@@ -126,6 +131,7 @@ export async function registerOfflineUser(params: {
       nom: params.nom.trim(),
       prenom: params.prenom.trim(),
       date_naissance: params.date_naissance,
+      lang,
       auth_provider: "offline-local",
       profile_complete: true,
       pending_sync: true,
@@ -154,6 +160,7 @@ export async function loginOfflineUser(email: string, password: string): Promise
       nom: found.nom,
       prenom: found.prenom,
       date_naissance: found.date_naissance,
+      lang: found.lang || "fr",
       auth_provider: "offline-local",
       profile_complete: Boolean(found.nom && found.prenom && found.date_naissance),
       pending_sync: found.pending_sync,

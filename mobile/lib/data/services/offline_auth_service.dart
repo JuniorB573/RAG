@@ -67,6 +67,7 @@ class OfflineAuthService {
       'prenom': user.prenom,
       'date_naissance': user.dateNaissance,
       'auth_provider': user.authProvider,
+      'lang': user.lang,
       'pending_sync': user.pendingSync,
       'salt': salt,
       'passwordHash': pwHash,
@@ -85,21 +86,34 @@ class OfflineAuthService {
     required String nom,
     required String prenom,
     required String dateNaissance,
+    String lang = 'fr',
   }) async {
     final emailClean = email.trim().toLowerCase();
     if (!emailClean.contains('@')) {
-      throw Exception('Adresse email invalide.');
+      throw Exception(lang == 'en' ? 'Invalid email address.' : 'Adresse email invalide.');
     }
     if (password.length < 6) {
-      throw Exception('Le mot de passe doit contenir au moins 6 caractères.');
+      throw Exception(
+        lang == 'en'
+            ? 'Password must contain at least 6 characters.'
+            : 'Le mot de passe doit contenir au moins 6 caractères.',
+      );
     }
     if (nom.trim().isEmpty || prenom.trim().isEmpty || dateNaissance.isEmpty) {
-      throw Exception('Nom, prénom et date de naissance sont obligatoires.');
+      throw Exception(
+        lang == 'en'
+            ? 'Last name, first name and date of birth are required.'
+            : 'Nom, prénom et date de naissance sont obligatoires.',
+      );
     }
 
     final users = await _loadUsers();
     if (users.any((u) => u['email'] == emailClean)) {
-      throw Exception('Un compte local existe déjà avec cet email.');
+      throw Exception(
+        lang == 'en'
+            ? 'A local account already exists with this email.'
+            : 'Un compte local existe déjà avec cet email.',
+      );
     }
 
     final user = UserProfile(
@@ -110,6 +124,7 @@ class OfflineAuthService {
       dateNaissance: dateNaissance,
       authProvider: 'offline-local',
       profileComplete: true,
+      lang: lang == 'en' ? 'en' : 'fr',
       pendingSync: true,
     );
     await cacheUserCredentials(user: user, password: password);

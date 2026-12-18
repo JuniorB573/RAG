@@ -10,7 +10,10 @@ import {
   Download,
   BookOpen,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
+  ChevronsUpDown,
+  Check,
   User,
   Settings,
   X,
@@ -21,21 +24,50 @@ import {
   Trash2,
   PanelLeftClose,
   PanelLeftOpen,
+  Mic,
+  MicOff,
+  Volume2,
+  Square,
+  Globe,
+  Pencil,
+  MoreHorizontal,
+  Pin,
 } from "lucide-react";
 import { fetchFullArticle, fetchHealth, streamChat, updateProfile } from "@/lib/api";
 import { ConversationThread } from "@/lib/conversations";
+import { getT, stripMarkdownForSpeech } from "@/lib/i18n";
 import { LAW_CATALOG, LawArticle, LawMetaInfo, loadAllLawArticles } from "@/lib/laws";
 import { saveSession, StoredSession } from "@/lib/offlineAuth";
-import { ChatMessage, SourceItem } from "@/lib/types";
+import { AppLang, ChatMessage, SourceItem } from "@/lib/types";
 import BrandLogo from "./BrandLogo";
 import LawLibraryView from "./LawLibraryView";
 
-const SUGGESTED_QUESTIONS = [
-  "Ma photo a été publiée sur Facebook sans mon accord",
-  "Sanction du harcèlement par message électronique",
-  "Piratage d'un compte email ou système informatique",
-  "Que change la loi n° 2020-35 pour l'APDP et l'ARCEP ?",
-];
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  0: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionInstanceLike {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((ev: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionInstanceLike;
 
 interface ChatAppProps {
   session: StoredSession;
@@ -54,6 +86,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const [darkMode, setDarkMode] = useState(true);
+  const [lang, setLang] = useState<AppLang>(session.user.lang === "en" ? "en" : "fr");
   const [lawFilter, setLawFilter] = useState<string>("");
   const [isOnline, setIsOnline] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -68,27 +101,82 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   const [lawsLoading, setLawsLoading] = useState(false);
 
   const [showSettings, setShowSettings] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [langSubmenuOpen, setLangSubmenuOpen] = useState(false);
+  const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState("");
+  const [threadMenuId, setThreadMenuId] = useState<string | null>(null);
   const [profileNom, setProfileNom] = useState(session.user.nom);
   const [profilePrenom, setProfilePrenom] = useState(session.user.prenom);
   const [profileDob, setProfileDob] = useState(session.user.date_naissance);
+  const [profileLang, setProfileLang] = useState<AppLang>(session.user.lang === "en" ? "en" : "fr");
 
+  const [isListening, setIsListening] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
+  const dictatingBaseRef = useRef<string>("");
   const endRef = useRef<HTMLDivElement | null>(null);
+
+  const t = getT(lang);
 
   useEffect(() => {
     const savedTheme = localStorage.getItem("codenumbj_theme");
     if (savedTheme === "light") setDarkMode(false);
     try {
+      const savedLang = localStorage.getItem("codenumbj_lang");
+      if (session.user.lang === "en" || session.user.lang === "fr") {
+        setLang(session.user.lang);
+        setProfileLang(session.user.lang);
+      } else if (savedLang === "en" || savedLang === "fr") {
+        setLang(savedLang);
+        setProfileLang(savedLang);
+      }
       const raw = localStorage.getItem(threadsKey);
       if (raw) {
         const parsed = JSON.parse(raw) as ConversationThread[];
+        parsed.sort((a, b) => {
+          const pa = a.pinned ? 1 : 0;
+          const pb = b.pinned ? 1 : 0;
+          if (pa !== pb) return pb - pa;
+          return b.updatedAt - a.updatedAt;
+        });
         setThreads(parsed);
       }
     } catch {}
-  }, [threadsKey]);
+  }, [session.user.lang, threadsKey]);
 
   useEffect(() => {
     localStorage.setItem("codenumbj_theme", darkMode ? "dark" : "light");
   }, [darkMode]);
+
+  useEffect(() => {
+    if (!profileMenuOpen && !threadMenuId) return;
+    const onDown = (e: MouseEvent) => {
+      if (profileMenuOpen && profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setProfileMenuOpen(false);
+        setLangSubmenuOpen(false);
+      }
+      if (threadMenuId) {
+        setThreadMenuId(null);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [profileMenuOpen, threadMenuId]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        recognitionRef.current?.stop();
+      } catch {}
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const checkOnline = async () => {
@@ -121,16 +209,132 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, statusMsg]);
 
-  const persistThreads = (nextThreads: ConversationThread[]) => {
-    setThreads(nextThreads);
+  const handleLanguageSwitch = (nextLang: AppLang) => {
+    setLang(nextLang);
+    setProfileLang(nextLang);
     try {
-      localStorage.setItem(threadsKey, JSON.stringify(nextThreads.slice(0, 30)));
+      localStorage.setItem("codenumbj_lang", nextLang);
     } catch {}
+    const updatedSession: StoredSession = {
+      ...session,
+      user: { ...session.user, lang: nextLang },
+    };
+    saveSession(updatedSession);
+    onSessionUpdate(updatedSession);
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+      setSpeakingMessageId(null);
+    }
+  };
+
+  const stopSpeech = () => {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    setSpeakingMessageId(null);
+  };
+
+  const toggleSpeakMessage = (msg: ChatMessage) => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      setVoiceError(t.voiceUnsupported);
+      return;
+    }
+    if (speakingMessageId === msg.id) {
+      stopSpeech();
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const cleanText = stripMarkdownForSpeech(msg.content);
+    if (!cleanText) return;
+
+    const utterance = new SpeechSynthesisUtterance(cleanText);
+    const targetPrefix = lang === "en" ? "en" : "fr";
+    utterance.lang = lang === "en" ? "en-US" : "fr-FR";
+    const voices = window.speechSynthesis.getVoices();
+    const matched = voices.find((v) => v.lang.toLowerCase().startsWith(targetPrefix));
+    if (matched) utterance.voice = matched;
+    utterance.rate = 1.0;
+    utterance.onend = () => setSpeakingMessageId((curr) => (curr === msg.id ? null : curr));
+    utterance.onerror = () => setSpeakingMessageId((curr) => (curr === msg.id ? null : curr));
+
+    setVoiceError(null);
+    setSpeakingMessageId(msg.id);
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const toggleDictation = () => {
+    if (isListening) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {}
+      setIsListening(false);
+      return;
+    }
+
+    if (typeof window === "undefined") return;
+    const win = window as unknown as {
+      SpeechRecognition?: SpeechRecognitionCtor;
+      webkitSpeechRecognition?: SpeechRecognitionCtor;
+    };
+    const Ctor = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!Ctor) {
+      setVoiceError(t.voiceUnsupported);
+      return;
+    }
+
+    setVoiceError(null);
+    const recognition = new Ctor();
+    recognition.lang = lang === "en" ? "en-US" : "fr-FR";
+    recognition.interimResults = true;
+    recognition.continuous = true;
+    dictatingBaseRef.current = input.trim();
+
+    recognition.onresult = (ev: SpeechRecognitionEventLike) => {
+      let transcript = "";
+      for (let i = 0; i < ev.results.length; i += 1) {
+        transcript += ev.results[i][0].transcript;
+      }
+      const prefix = dictatingBaseRef.current ? `${dictatingBaseRef.current} ` : "";
+      setInput(`${prefix}${transcript}`.trimStart());
+    };
+
+    recognition.onerror = () => {
+      setIsListening(false);
+    };
+    recognition.onend = () => {
+      setIsListening(false);
+    };
+
+    recognitionRef.current = recognition;
+    setIsListening(true);
+    recognition.start();
+  };
+
+  const persistThreads = (nextThreads: ConversationThread[]) => {
+    const sorted = [...nextThreads].sort((a, b) => {
+      const pa = a.pinned ? 1 : 0;
+      const pb = b.pinned ? 1 : 0;
+      if (pa !== pb) return pb - pa;
+      return b.updatedAt - a.updatedAt;
+    });
+    setThreads(sorted);
+    try {
+      localStorage.setItem(threadsKey, JSON.stringify(sorted.slice(0, 30)));
+    } catch {}
+  };
+
+  const togglePinThread = (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    const next = threads.map((tItem) =>
+      tItem.id === id ? { ...tItem, pinned: !tItem.pinned } : tItem
+    );
+    persistThreads(next);
+    setThreadMenuId(null);
   };
 
   const syncMessagesToThread = (threadId: string, msgs: ChatMessage[], firstQuestion?: string) => {
     setThreads((prev) => {
-      const exists = prev.find((t) => t.id === threadId);
+      const exists = prev.find((tItem) => tItem.id === threadId);
       const compactMsgs = msgs.map((m) => ({
         id: m.id,
         role: m.role,
@@ -140,14 +344,19 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
       }));
       let updated: ConversationThread[];
       if (exists) {
-        updated = prev.map((t) =>
-          t.id === threadId ? { ...t, updatedAt: Date.now(), messages: compactMsgs } : t
+        updated = prev.map((tItem) =>
+          tItem.id === threadId ? { ...tItem, updatedAt: Date.now(), messages: compactMsgs } : tItem
         );
       } else {
-        const title = (firstQuestion || "Nouvelle discussion").slice(0, 48);
+        const title = (firstQuestion || t.newChat).slice(0, 48);
         updated = [{ id: threadId, title, updatedAt: Date.now(), messages: compactMsgs }, ...prev];
       }
-      updated.sort((a, b) => b.updatedAt - a.updatedAt);
+      updated.sort((a, b) => {
+        const pa = a.pinned ? 1 : 0;
+        const pb = b.pinned ? 1 : 0;
+        if (pa !== pb) return pb - pa;
+        return b.updatedAt - a.updatedAt;
+      });
       try {
         localStorage.setItem(threadsKey, JSON.stringify(updated.slice(0, 30)));
       } catch {}
@@ -156,6 +365,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   };
 
   const startNewChat = () => {
+    stopSpeech();
     setActiveView("chat");
     setActiveThreadId(null);
     setMessages([]);
@@ -163,6 +373,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   };
 
   const openThread = (thread: ConversationThread) => {
+    stopSpeech();
     setActiveView("chat");
     setActiveThreadId(thread.id);
     setMessages(
@@ -179,7 +390,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
 
   const deleteThread = (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    const next = threads.filter((t) => t.id !== id);
+    const next = threads.filter((tItem) => tItem.id !== id);
     persistThreads(next);
     if (activeThreadId === id) {
       setActiveThreadId(null);
@@ -187,9 +398,33 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
     }
   };
 
+  const startRenameThread = (e: React.MouseEvent, thread: ConversationThread) => {
+    e.stopPropagation();
+    setEditingThreadId(thread.id);
+    setEditingTitle(thread.title);
+  };
+
+  const commitRenameThread = (id: string) => {
+    const clean = editingTitle.trim();
+    if (clean) {
+      const next = threads.map((tItem) =>
+        tItem.id === id ? { ...tItem, title: clean } : tItem
+      );
+      persistThreads(next);
+    }
+    setEditingThreadId(null);
+    setEditingTitle("");
+  };
+
   const sendQuestion = async (rawQ?: string) => {
     const q = (rawQ ?? input).trim();
     if (!q || loading) return;
+    if (isListening) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {}
+      setIsListening(false);
+    }
     if (!rawQ) setInput("");
     setActiveView("chat");
 
@@ -205,7 +440,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
     setMessages(initialList);
     syncMessagesToThread(threadId, initialList, q);
     setLoading(true);
-    setStatusMsg("Analyse des textes juridiques…");
+    setStatusMsg(t.analyzing);
 
     let accText = "";
     let sourcesBuf: SourceItem[] = [];
@@ -213,12 +448,13 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
     await streamChat(
       {
         question: q,
-        provider_mode: "auto",
+        provider_mode: "online",
         law_filter: lawFilter || null,
+        lang,
         history: historyForApi,
       },
       {
-        onStatus: () => setStatusMsg("Rédaction de l'explication…"),
+        onStatus: () => setStatusMsg(t.drafting),
         onSources: (srcs) => {
           sourcesBuf = srcs;
           setMessages((prev) =>
@@ -265,9 +501,9 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   };
 
   const exportMarkdown = () => {
-    const header = `# Conversation CodeNum BJ\nUtilisateur : ${session.user.prenom} ${session.user.nom}\nDate : ${new Date().toLocaleString("fr-FR")}\n\n---\n\n`;
+    const header = `# Conversation CodeNum BJ\n${session.user.prenom} ${session.user.nom}\nDate : ${new Date().toLocaleString(lang === "en" ? "en-US" : "fr-FR")}\n\n---\n\n`;
     const body = messages
-      .map((m) => `### ${m.role === "user" ? "Question" : "Réponse"}\n${m.content}`)
+      .map((m) => `### ${m.role === "user" ? "Question" : "CodeNum BJ"}\n${m.content}`)
       .join("\n\n---\n\n");
     const blob = new Blob([header + body], { type: "text/markdown;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -297,12 +533,16 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
       nom: profileNom,
       prenom: profilePrenom,
       date_naissance: profileDob,
+      lang: profileLang,
     });
+    setLang(profileLang);
+    try {
+      localStorage.setItem("codenumbj_lang", profileLang);
+    } catch {}
     onSessionUpdate(updated);
     setShowSettings(false);
   };
 
-  // Palette inspirée de Claude AI (chaude, sobre, élégante) + identité émeraude/bleu
   const pageCls = darkMode ? "bg-[#21211E] text-[#ECECEC]" : "bg-[#FAF9F5] text-[#1F1E1B]";
   const sideCls = darkMode
     ? "bg-[#171715] border-[#2E2E2A]"
@@ -316,12 +556,11 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
 
   const activeThreadTitle =
     activeView === "library"
-      ? "Bibliothèque des lois"
-      : threads.find((t) => t.id === activeThreadId)?.title || "Nouvelle discussion";
+      ? t.lawLibrary
+      : threads.find((tItem) => tItem.id === activeThreadId)?.title || t.newChat;
 
   return (
     <div className={`h-screen flex overflow-hidden transition-colors ${pageCls}`}>
-      {/* Sidebar style Claude */}
       <aside
         className={`${sidebarOpen ? "translate-x-0" : "-translate-x-full"} ${
           sidebarCollapsed ? "md:w-0 md:overflow-hidden md:border-r-0" : "md:w-68"
@@ -335,7 +574,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
           <div className="flex items-center gap-1">
             <button
               onClick={() => setSidebarCollapsed(true)}
-              title="Réduire le menu"
+              title="Collapse"
               className="hidden md:inline-flex p-1.5 rounded-lg opacity-60 hover:opacity-100 hover:bg-current/10"
             >
               <PanelLeftClose className="w-4 h-4" />
@@ -346,7 +585,6 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
           </div>
         </div>
 
-        {/* Actions principales Claude-like */}
         <div className="px-3 space-y-1">
           <button
             onClick={startNewChat}
@@ -356,7 +594,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                 : "hover:bg-current/5"
             }`}
           >
-            <Plus className="w-4 h-4" /> Nouvelle discussion
+            <Plus className="w-4 h-4" /> {t.newChat}
           </button>
 
           <button
@@ -365,47 +603,122 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
               setSidebarOpen(false);
             }}
             className={`w-full py-2 px-3 rounded-xl text-xs font-medium flex items-center gap-2.5 transition ${
-              activeView === "library"
-                ? "bg-[#0B6E4F] text-white"
-                : "hover:bg-current/5"
+              activeView === "library" ? "bg-[#0B6E4F] text-white" : "hover:bg-current/5"
             }`}
           >
-            <BookOpen className="w-4 h-4" /> Bibliothèque des lois
+            <BookOpen className="w-4 h-4" /> {t.lawLibrary}
           </button>
         </div>
 
-        {/* Historique des conversations ("Récents" façon Claude) */}
         <div className="mt-5 px-3 flex-1 overflow-y-auto">
           <div className="px-2 mb-2 text-[11px] font-medium uppercase tracking-wider opacity-50">
-            Récents
+            {t.recents}
           </div>
           {threads.length === 0 ? (
-            <p className="px-2 text-xs opacity-45">Aucune conversation enregistrée</p>
+            <p className="px-2 text-xs opacity-45">{t.noConversations}</p>
           ) : (
             <div className="space-y-0.5">
-              {threads.map((t) => {
-                const selected = activeView === "chat" && t.id === activeThreadId;
+              {threads.map((tItem) => {
+                const selected = activeView === "chat" && tItem.id === activeThreadId;
+                const isEditing = editingThreadId === tItem.id;
+                const menuOpen = threadMenuId === tItem.id;
                 return (
                   <div
-                    key={t.id}
-                    onClick={() => openThread(t)}
+                    key={tItem.id}
+                    onClick={() => !isEditing && openThread(tItem)}
                     role="button"
                     tabIndex={0}
-                    className={`group flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs cursor-pointer transition ${
+                    className={`relative group flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-xs cursor-pointer transition ${
                       selected ? "bg-current/10 font-medium" : "opacity-80 hover:bg-current/5 hover:opacity-100"
                     }`}
                   >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-50" />
-                      <span className="truncate">{t.title}</span>
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      {tItem.pinned ? (
+                        <Pin className="w-3.5 h-3.5 shrink-0 text-[#10B981]" />
+                      ) : (
+                        <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-50" />
+                      )}
+                      {isEditing ? (
+                        <input
+                          type="text"
+                          autoFocus
+                          value={editingTitle}
+                          onChange={(e) => setEditingTitle(e.target.value)}
+                          onClick={(e) => e.stopPropagation()}
+                          onBlur={() => commitRenameThread(tItem.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              commitRenameThread(tItem.id);
+                            } else if (e.key === "Escape") {
+                              setEditingThreadId(null);
+                              setEditingTitle("");
+                            }
+                          }}
+                          placeholder={t.renamePlaceholder}
+                          className={`w-full px-1.5 py-0.5 rounded border text-xs focus:outline-none focus:border-[#0B6E4F] ${inputBoxCls}`}
+                        />
+                      ) : (
+                        <span className="truncate">{tItem.title}</span>
+                      )}
                     </div>
-                    <button
-                      onClick={(e) => deleteThread(e, t.id)}
-                      title="Supprimer"
-                      className="opacity-0 group-hover:opacity-70 hover:!opacity-100 p-1 rounded hover:text-rose-400"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {!isEditing && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setThreadMenuId(menuOpen ? null : tItem.id);
+                        }}
+                        className={`p-1 rounded-lg hover:bg-current/10 shrink-0 transition ${
+                          menuOpen ? "opacity-100 bg-current/10" : "opacity-0 group-hover:opacity-75 hover:!opacity-100"
+                        }`}
+                      >
+                        <MoreHorizontal className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+
+                    {menuOpen && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className={`absolute right-1 top-full mt-1 w-44 rounded-2xl border shadow-xl p-1.5 z-50 ${
+                          darkMode
+                            ? "bg-[#232320] border-[#383833] text-[#ECECEC]"
+                            : "bg-white border-[#E4E1D6] text-[#1F1E1B]"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={(e) => togglePinThread(e, tItem.id)}
+                          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs hover:bg-current/10 transition"
+                        >
+                          <Pin className="w-3.5 h-3.5 opacity-75" />
+                          <span>{tItem.pinned ? t.unpin : t.pin}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            setThreadMenuId(null);
+                            startRenameThread(e, tItem);
+                          }}
+                          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs hover:bg-current/10 transition"
+                        >
+                          <Pencil className="w-3.5 h-3.5 opacity-75" />
+                          <span>{t.rename}</span>
+                        </button>
+                        <div className="my-1 border-t border-current/10" />
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            setThreadMenuId(null);
+                            deleteThread(e, tItem.id);
+                          }}
+                          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-rose-400 hover:bg-rose-500/10 transition"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{t.deleteChat}</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -413,18 +726,110 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
           )}
         </div>
 
-        {/* Export + Profil utilisateur */}
-        <div className="p-3 border-t border-current/10 space-y-2">
+        <div ref={profileMenuRef} className="relative p-3 border-t border-current/10 space-y-2">
           {messages.length > 0 && activeView === "chat" && (
             <button
               onClick={exportMarkdown}
               className="w-full py-1.5 px-3 rounded-xl border border-current/15 hover:bg-current/5 text-xs flex items-center justify-center gap-2 transition"
             >
-              <Download className="w-3.5 h-3.5" /> Exporter la discussion
+              <Download className="w-3.5 h-3.5" /> {t.exportChat}
             </button>
           )}
 
-          <div className="flex items-center gap-2.5 pt-1">
+          {profileMenuOpen && (
+            <div
+              className={`absolute bottom-full left-3 right-3 mb-2 rounded-2xl border shadow-xl p-1.5 z-40 ${
+                darkMode
+                  ? "bg-[#232320] border-[#383833] text-[#ECECEC]"
+                  : "bg-white border-[#E4E1D6] text-[#1F1E1B]"
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileMenuOpen(false);
+                  setLangSubmenuOpen(false);
+                  setShowSettings(true);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs hover:bg-current/10 transition"
+              >
+                <Settings className="w-4 h-4 opacity-75" />
+                <span className="flex-1 text-left">{t.settings}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setLangSubmenuOpen((v) => !v)}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs hover:bg-current/10 transition"
+              >
+                <Globe className="w-4 h-4 opacity-75" />
+                <span className="flex-1 text-left">{t.languageLabel}</span>
+                <ChevronRight
+                  className={`w-3.5 h-3.5 opacity-60 transition-transform ${
+                    langSubmenuOpen ? "rotate-90" : ""
+                  }`}
+                />
+              </button>
+
+              {langSubmenuOpen && (
+                <div className="mx-2 my-1 pl-3 border-l border-current/15 space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleLanguageSwitch("fr");
+                      setLangSubmenuOpen(false);
+                      setProfileMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition ${
+                      lang === "fr" ? "bg-[#0B6E4F]/15 text-[#10B981] font-medium" : "hover:bg-current/10"
+                    }`}
+                  >
+                    <span>Français</span>
+                    {lang === "fr" && <Check className="w-3.5 h-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleLanguageSwitch("en");
+                      setLangSubmenuOpen(false);
+                      setProfileMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition ${
+                      lang === "en" ? "bg-[#0B6E4F]/15 text-[#10B981] font-medium" : "hover:bg-current/10"
+                    }`}
+                  >
+                    <span>English</span>
+                    {lang === "en" && <Check className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              )}
+
+              <div className="my-1 border-t border-current/10" />
+
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileMenuOpen(false);
+                  stopSpeech();
+                  saveSession(null);
+                  onSessionUpdate(null);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs text-rose-400 hover:bg-rose-500/10 transition"
+              >
+                <LogOut className="w-4 h-4" />
+                <span className="flex-1 text-left">{t.logout}</span>
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setProfileMenuOpen((v) => !v);
+              setLangSubmenuOpen(false);
+            }}
+            className="w-full flex items-center gap-2.5 p-1.5 rounded-xl hover:bg-current/5 transition text-left"
+          >
             <div className="w-8 h-8 rounded-full bg-[#0B6E4F]/20 border border-[#0B6E4F]/40 flex items-center justify-center text-[#10B981] shrink-0">
               <User className="w-4 h-4" />
             </div>
@@ -434,28 +839,11 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
               </div>
               <div className="text-[11px] opacity-55 truncate">{session.user.email}</div>
             </div>
-            <button
-              onClick={() => setShowSettings(true)}
-              title="Mon profil"
-              className="p-1.5 rounded-lg opacity-65 hover:opacity-100 hover:bg-current/10"
-            >
-              <Settings className="w-4 h-4" />
-            </button>
-            <button
-              onClick={() => {
-                saveSession(null);
-                onSessionUpdate(null);
-              }}
-              title="Se déconnecter"
-              className="p-1.5 rounded-lg text-rose-400 opacity-80 hover:opacity-100 hover:bg-rose-500/10"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          </div>
+            <ChevronsUpDown className="w-4 h-4 opacity-50 shrink-0" />
+          </button>
         </div>
       </aside>
 
-      {/* Main workspace */}
       <main className="flex-1 flex flex-col min-w-0">
         <header className="h-13 border-b border-current/10 px-4 flex items-center justify-between">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -465,24 +853,43 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
             {sidebarCollapsed && (
               <button
                 onClick={() => setSidebarCollapsed(false)}
-                title="Ouvrir le menu"
                 className="hidden md:inline-flex p-1.5 rounded-lg opacity-70 hover:opacity-100 hover:bg-current/10"
               >
                 <PanelLeftOpen className="w-4 h-4" />
               </button>
             )}
             <span className="text-sm font-medium truncate">{activeThreadTitle}</span>
+            {activeView === "chat" && activeThreadId && (() => {
+              const currentThread = threads.find((tItem) => tItem.id === activeThreadId);
+              if (!currentThread) return null;
+              return (
+                <button
+                  type="button"
+                  title={t.rename}
+                  onClick={() => {
+                    const nextName = window.prompt(t.renamePlaceholder, currentThread.title);
+                    if (nextName && nextName.trim()) {
+                      const next = threads.map((tItem) =>
+                        tItem.id === currentThread.id ? { ...tItem, title: nextName.trim() } : tItem
+                      );
+                      persistThreads(next);
+                    }
+                  }}
+                  className="p-1 rounded-lg opacity-55 hover:opacity-100 hover:bg-current/10 shrink-0"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+              );
+            })()}
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             <button
               onClick={() => setDarkMode(!darkMode)}
-              title={darkMode ? "Mode clair" : "Mode sombre"}
               className="p-2 rounded-xl border border-current/15 opacity-75 hover:opacity-100 transition"
             >
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
-            {/* Pastille passive En ligne / Hors ligne (non cliquable, sans détails techniques) */}
             <span
               className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border select-none ${
                 isOnline
@@ -491,7 +898,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
               }`}
             >
               <span className={`w-2 h-2 rounded-full ${isOnline ? "bg-emerald-400" : "bg-amber-400"}`} />
-              {isOnline ? "En ligne" : "Hors ligne"}
+              {isOnline ? t.online : t.offline}
             </span>
           </div>
         </header>
@@ -501,28 +908,29 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
             articlesByLaw={articlesByLaw}
             loading={lawsLoading}
             darkMode={darkMode}
+            lang={lang}
             onAskAboutArticle={(law: LawMetaInfo, art: LawArticle) => {
               setLawFilter(law.id);
-              sendQuestion(`Explique-moi simplement l'article ${art.article} de la ${law.badge} (${law.title}).`);
+              const prompt =
+                lang === "en"
+                  ? `Simply explain Article ${art.article} of ${law.badge} (${law.title}).`
+                  : `Explique-moi simplement l'article ${art.article} de la ${law.badge} (${law.title}).`;
+              sendQuestion(prompt);
             }}
           />
         ) : (
           <>
             {messages.length === 0 ? (
-              /* Écran d'accueil centré façon Claude AI */
               <div className="flex-1 flex flex-col items-center justify-center px-4 py-8 overflow-y-auto">
                 <div className="w-full max-w-2xl space-y-6">
                   <div className="text-center space-y-3">
                     <BrandLogo className="w-14 h-14 mx-auto rounded-2xl shadow-md" />
                     <h2 className="text-2xl sm:text-3xl font-serif font-medium tracking-tight">
-                      Bonjour {session.user.prenom}, comment puis-je vous aider ?
+                      {t.welcomeTitle(session.user.prenom)}
                     </h2>
-                    <p className="text-sm opacity-65 max-w-md mx-auto">
-                      Posez votre question sur le droit du numérique ou le Code pénal du Bénin.
-                    </p>
+                    <p className="text-sm opacity-65 max-w-md mx-auto">{t.welcomeSubtitle}</p>
                   </div>
 
-                  {/* Boîte de saisie centrée style Claude */}
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
@@ -540,7 +948,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                           sendQuestion();
                         }
                       }}
-                      placeholder="Décrivez votre situation ou posez une question juridique…"
+                      placeholder={t.inputPlaceholderWelcome}
                       className="w-full bg-transparent px-2 py-1 text-sm sm:text-base resize-none focus:outline-none"
                     />
                     <div className="flex items-center justify-between gap-2 pt-1">
@@ -549,7 +957,9 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                         onChange={(e) => setLawFilter(e.target.value)}
                         className="text-xs bg-transparent border border-current/15 rounded-xl px-2.5 py-1.5 opacity-80 focus:outline-none"
                       >
-                        <option value="" className="text-black">Toutes les lois du corpus</option>
+                        <option value="" className="text-black">
+                          {t.allLaws}
+                        </option>
                         {LAW_CATALOG.map((l) => (
                           <option key={l.id} value={l.id} className="text-black">
                             {l.badge} · {l.title}
@@ -557,18 +967,36 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                         ))}
                       </select>
 
-                      <button
-                        type="submit"
-                        disabled={loading || !input.trim()}
-                        className="w-9 h-9 rounded-xl bg-[#0B6E4F] hover:bg-emerald-700 disabled:opacity-40 text-white flex items-center justify-center transition"
-                      >
-                        <Send className="w-4 h-4" />
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={toggleDictation}
+                          title={isListening ? t.stopDictate : t.dictate}
+                          className={`w-9 h-9 rounded-xl border flex items-center justify-center transition ${
+                            isListening
+                              ? "bg-rose-500 text-white border-rose-500 animate-pulse"
+                              : "border-current/15 opacity-75 hover:opacity-100"
+                          }`}
+                        >
+                          {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={loading || !input.trim()}
+                          className="w-9 h-9 rounded-xl bg-[#0B6E4F] hover:bg-emerald-700 disabled:opacity-40 text-white flex items-center justify-center transition"
+                        >
+                          <Send className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
                   </form>
 
+                  {voiceError && (
+                    <p className="text-xs text-center text-amber-400">{voiceError}</p>
+                  )}
+
                   <div className="flex flex-wrap justify-center gap-2">
-                    {SUGGESTED_QUESTIONS.map((q) => (
+                    {t.suggestions.map((q) => (
                       <button
                         key={q}
                         onClick={() => sendQuestion(q)}
@@ -581,7 +1009,6 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                 </div>
               </div>
             ) : (
-              /* Fil de discussion style Claude AI */
               <>
                 <div className="flex-1 overflow-y-auto px-4 py-6">
                   <div className="max-w-3xl mx-auto space-y-6">
@@ -601,55 +1028,79 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                                 </ReactMarkdown>
                               </div>
 
-                              {m.sources && m.sources.length > 0 && (
-                                <div className="pt-1 space-y-2">
+                              {m.content && (
+                                <div className="flex flex-wrap items-center gap-3 pt-1">
                                   <button
                                     type="button"
-                                    onClick={() =>
-                                      setExpandedSources((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
-                                    }
-                                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[#10B981] hover:underline"
+                                    onClick={() => toggleSpeakMessage(m)}
+                                    className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border transition ${
+                                      speakingMessageId === m.id
+                                        ? "bg-[#0B6E4F]/20 border-[#0B6E4F] text-[#10B981]"
+                                        : "border-current/15 opacity-75 hover:opacity-100"
+                                    }`}
                                   >
-                                    <BookOpen className="w-3.5 h-3.5" />
-                                    Sources juridiques ({m.sources.length})
-                                    {expandedSources[m.id] ? (
-                                      <ChevronUp className="w-3.5 h-3.5" />
+                                    {speakingMessageId === m.id ? (
+                                      <>
+                                        <Square className="w-3 h-3 fill-current" />
+                                        {t.stopListen}
+                                      </>
                                     ) : (
-                                      <ChevronDown className="w-3.5 h-3.5" />
+                                      <>
+                                        <Volume2 className="w-3.5 h-3.5" />
+                                        {t.listen}
+                                      </>
                                     )}
                                   </button>
 
-                                  {expandedSources[m.id] && (
-                                    <div className="space-y-2">
-                                      {m.sources.map((src, i) => (
-                                        <div
-                                          key={`${src.label}-${i}`}
-                                          className={`p-3.5 rounded-2xl border text-xs space-y-1.5 ${cardCls}`}
-                                        >
-                                          <div className="flex items-center justify-between gap-2">
-                                            <span className="font-semibold text-[#10B981]">
-                                              {src.label}
-                                              {src.is_cross_ref && (
-                                                <span className="ml-2 px-1.5 py-0.5 text-[10px] rounded bg-amber-500/15 text-amber-400">
-                                                  Renvoi cité
-                                                </span>
-                                              )}
-                                            </span>
-                                            <button
-                                              onClick={() => openArticle(src)}
-                                              className="text-[11px] opacity-70 hover:opacity-100 underline"
-                                            >
-                                              Lire l&apos;article complet
-                                            </button>
-                                          </div>
-                                          {src.ctx && <div className="text-[11px] opacity-55">{src.ctx}</div>}
-                                          <p className="opacity-85 whitespace-pre-wrap leading-relaxed line-clamp-4">
-                                            {src.text}
-                                          </p>
-                                        </div>
-                                      ))}
-                                    </div>
+                                  {m.sources && m.sources.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedSources((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
+                                      }
+                                      className="inline-flex items-center gap-1.5 text-xs font-medium text-[#10B981] hover:underline"
+                                    >
+                                      <BookOpen className="w-3.5 h-3.5" />
+                                      {t.sourcesTitle} ({m.sources.length})
+                                      {expandedSources[m.id] ? (
+                                        <ChevronUp className="w-3.5 h-3.5" />
+                                      ) : (
+                                        <ChevronDown className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
                                   )}
+                                </div>
+                              )}
+
+                              {m.sources && m.sources.length > 0 && expandedSources[m.id] && (
+                                <div className="space-y-2">
+                                  {m.sources.map((src, i) => (
+                                    <div
+                                      key={`${src.label}-${i}`}
+                                      className={`p-3.5 rounded-2xl border text-xs space-y-1.5 ${cardCls}`}
+                                    >
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="font-semibold text-[#10B981]">
+                                          {src.label}
+                                          {src.is_cross_ref && (
+                                            <span className="ml-2 px-1.5 py-0.5 text-[10px] rounded bg-amber-500/15 text-amber-400">
+                                              {t.crossRefBadge}
+                                            </span>
+                                          )}
+                                        </span>
+                                        <button
+                                          onClick={() => openArticle(src)}
+                                          className="text-[11px] opacity-70 hover:opacity-100 underline"
+                                        >
+                                          {t.readFullArticle}
+                                        </button>
+                                      </div>
+                                      {src.ctx && <div className="text-[11px] opacity-55">{src.ctx}</div>}
+                                      <p className="opacity-85 whitespace-pre-wrap leading-relaxed line-clamp-4">
+                                        {src.text}
+                                      </p>
+                                    </div>
+                                  ))}
                                 </div>
                               )}
                             </div>
@@ -664,6 +1115,9 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
 
                 <footer className="px-4 pb-4 pt-2">
                   <div className="max-w-3xl mx-auto space-y-2">
+                    {voiceError && (
+                      <p className="text-xs text-center text-amber-400">{voiceError}</p>
+                    )}
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
@@ -675,7 +1129,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                         type="text"
                         value={input}
                         onChange={(e) => setInput(e.target.value)}
-                        placeholder="Répondre à CodeNum BJ…"
+                        placeholder={t.inputPlaceholderChat}
                         disabled={loading}
                         className="flex-1 bg-transparent px-3 py-2 text-sm focus:outline-none"
                       />
@@ -684,13 +1138,27 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                         onChange={(e) => setLawFilter(e.target.value)}
                         className="hidden sm:block text-xs bg-transparent border border-current/15 rounded-xl px-2 py-2 opacity-75 focus:outline-none"
                       >
-                        <option value="" className="text-black">Toutes les lois</option>
+                        <option value="" className="text-black">
+                          {t.allLawsShort}
+                        </option>
                         {LAW_CATALOG.map((l) => (
                           <option key={l.id} value={l.id} className="text-black">
                             {l.badge}
                           </option>
                         ))}
                       </select>
+                      <button
+                        type="button"
+                        onClick={toggleDictation}
+                        title={isListening ? t.stopDictate : t.dictate}
+                        className={`p-2.5 rounded-xl border transition ${
+                          isListening
+                            ? "bg-rose-500 text-white border-rose-500 animate-pulse"
+                            : "border-current/15 opacity-75 hover:opacity-100"
+                        }`}
+                      >
+                        {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                      </button>
                       <button
                         type="submit"
                         disabled={loading || !input.trim()}
@@ -699,9 +1167,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                         <Send className="w-4 h-4" />
                       </button>
                     </form>
-                    <p className="text-[11px] text-center opacity-50">
-                      Information générale uniquement — ne remplace pas l&apos;avis d&apos;un professionnel du droit.
-                    </p>
+                    <p className="text-[11px] text-center opacity-50">{t.disclaimerFooter}</p>
                   </div>
                 </footer>
               </>
@@ -710,7 +1176,6 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
         )}
       </main>
 
-      {/* Modale lecture complète d'article */}
       {articleModal && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <div className={`border rounded-2xl max-w-2xl w-full max-h-[80vh] flex flex-col ${cardCls}`}>
@@ -732,7 +1197,6 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
         </div>
       )}
 
-      {/* Modale Profil uniquement (aucune URL ni paramètre technique) */}
       {showSettings && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <form
@@ -740,14 +1204,14 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
             className={`border rounded-2xl max-w-md w-full p-6 space-y-4 ${cardCls}`}
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-bold">Mon profil</h3>
+              <h3 className="font-bold">{t.myProfile}</h3>
               <button type="button" onClick={() => setShowSettings(false)} className="opacity-65">
                 <X className="w-5 h-5" />
               </button>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs opacity-70 mb-1">Nom</label>
+                <label className="block text-xs opacity-70 mb-1">{t.lastName}</label>
                 <input
                   value={profileNom}
                   onChange={(e) => setProfileNom(e.target.value)}
@@ -756,7 +1220,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                 />
               </div>
               <div>
-                <label className="block text-xs opacity-70 mb-1">Prénom</label>
+                <label className="block text-xs opacity-70 mb-1">{t.firstName}</label>
                 <input
                   value={profilePrenom}
                   onChange={(e) => setProfilePrenom(e.target.value)}
@@ -766,7 +1230,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
               </div>
             </div>
             <div>
-              <label className="block text-xs opacity-70 mb-1">Date de naissance</label>
+              <label className="block text-xs opacity-70 mb-1">{t.birthDate}</label>
               <input
                 type="date"
                 value={profileDob}
@@ -775,11 +1239,26 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                 className={`w-full border rounded-xl px-3 py-2 text-sm ${inputBoxCls}`}
               />
             </div>
+            <div>
+              <label className="block text-xs opacity-70 mb-1">{t.languageLabel}</label>
+              <select
+                value={profileLang}
+                onChange={(e) => setProfileLang(e.target.value as AppLang)}
+                className={`w-full border rounded-xl px-3 py-2 text-sm ${inputBoxCls}`}
+              >
+                <option value="fr" className="text-black">
+                  Français
+                </option>
+                <option value="en" className="text-black">
+                  English
+                </option>
+              </select>
+            </div>
             <button
               type="submit"
               className="w-full py-2.5 rounded-xl bg-[#0B6E4F] hover:bg-emerald-700 text-white font-semibold"
             >
-              Enregistrer
+              {t.save}
             </button>
           </form>
         </div>

@@ -66,6 +66,34 @@ class ChatViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> renameThread(String id, String newTitle) async {
+    final clean = newTitle.trim();
+    if (clean.isEmpty) return;
+    _threads = [
+      for (final t in _threads)
+        if (t.id == id) t.copyWith(title: clean) else t,
+    ];
+    if (_userId.isNotEmpty) {
+      await _repository.saveThreads(_userId, _threads);
+    }
+    notifyListeners();
+  }
+
+  Future<void> togglePinThread(String id) async {
+    _threads = [
+      for (final t in _threads)
+        if (t.id == id) t.copyWith(pinned: !t.pinned) else t,
+    ];
+    _threads.sort((a, b) {
+      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+      return b.updatedAt.compareTo(a.updatedAt);
+    });
+    if (_userId.isNotEmpty) {
+      await _repository.saveThreads(_userId, _threads);
+    }
+    notifyListeners();
+  }
+
   Future<void> _syncActiveThread(String firstQuestion) async {
     final tid = _activeThreadId;
     if (tid == null) return;
@@ -90,13 +118,16 @@ class ChatViewModel extends ChangeNotifier {
         ..._threads,
       ];
     }
-    _threads.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    _threads.sort((a, b) {
+      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+      return b.updatedAt.compareTo(a.updatedAt);
+    });
     if (_userId.isNotEmpty) {
       await _repository.saveThreads(_userId, _threads);
     }
   }
 
-  Future<void> sendQuestion(String rawQuestion) async {
+  Future<void> sendQuestion(String rawQuestion, {String lang = 'fr'}) async {
     final q = rawQuestion.trim();
     if (q.isEmpty || _loading) return;
 
@@ -113,7 +144,7 @@ class ChatViewModel extends ChangeNotifier {
     final historySnapshot = List<ChatMessage>.from(_messages);
     _messages = [..._messages, userMsg, placeholder];
     _loading = true;
-    _statusMessage = 'Analyse des textes…';
+    _statusMessage = lang == 'en' ? 'Analyzing legal texts…' : 'Analyse des textes…';
     notifyListeners();
 
     var acc = '';
@@ -121,12 +152,13 @@ class ChatViewModel extends ChangeNotifier {
 
     await for (final ev in _repository.ask(
       question: q,
-      mode: ProviderMode.auto,
+      mode: ProviderMode.online,
       lawFilter: _lawFilter,
+      lang: lang,
       history: historySnapshot,
     )) {
       if (ev.type == 'status') {
-        _statusMessage = 'Rédaction de la réponse…';
+        _statusMessage = lang == 'en' ? 'Drafting explanation…' : 'Rédaction de la réponse…';
         notifyListeners();
       } else if (ev.type == 'sources') {
         sourcesBuf = ev.sources ?? [];
@@ -147,7 +179,10 @@ class ChatViewModel extends ChangeNotifier {
       } else if (ev.type == 'error') {
         _updateAssistant(
           assistantId,
-          (m) => m.copyWith(content: ev.statusMessage ?? 'Une erreur est survenue.'),
+          (m) => m.copyWith(
+            content: ev.statusMessage ??
+                (lang == 'en' ? 'An error occurred.' : 'Une erreur est survenue.'),
+          ),
         );
       }
     }

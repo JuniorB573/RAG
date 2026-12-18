@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:google_sign_in/google_sign_in.dart';
 
@@ -17,6 +16,9 @@ class AuthRepository {
   final ApiService _api;
   final OfflineAuthService _offlineAuth;
 
+  static const _googleWebClientId =
+      '985143130148-pctbrm5lqejdk5044i70u28jb1le9orv.apps.googleusercontent.com';
+
   Future<AuthSession?> restoreSession() => _offlineAuth.loadSession();
 
   Future<void> logout() => _offlineAuth.saveSession(null);
@@ -29,64 +31,45 @@ class AuthRepository {
     required String nom,
     required String prenom,
     required String dateNaissance,
+    String lang = 'fr',
   }) async {
-    try {
-      final session = await _api.register(
-        email: email,
-        password: password,
-        nom: nom,
-        prenom: prenom,
-        dateNaissance: dateNaissance,
-      );
-      await _offlineAuth.cacheUserCredentials(user: session.user, password: password);
-      await _offlineAuth.saveSession(session);
-      return session;
-    } on SocketException {
-      return _offlineAuth.registerOffline(
-        email: email,
-        password: password,
-        nom: nom,
-        prenom: prenom,
-        dateNaissance: dateNaissance,
-      );
-    } on TimeoutException {
-      return _offlineAuth.registerOffline(
-        email: email,
-        password: password,
-        nom: nom,
-        prenom: prenom,
-        dateNaissance: dateNaissance,
-      );
-    }
+    final session = await _api.register(
+      email: email,
+      password: password,
+      nom: nom,
+      prenom: prenom,
+      dateNaissance: dateNaissance,
+      lang: lang,
+    );
+    await _offlineAuth.saveSession(session);
+    return session;
   }
 
   Future<AuthSession> login({
     required String email,
     required String password,
   }) async {
-    try {
-      final session = await _api.login(email: email, password: password);
-      await _offlineAuth.cacheUserCredentials(user: session.user, password: password);
-      await _offlineAuth.saveSession(session);
-      return session;
-    } on SocketException {
-      return _offlineAuth.loginOffline(email: email, password: password);
-    } on TimeoutException {
-      return _offlineAuth.loginOffline(email: email, password: password);
-    }
+    final session = await _api.login(email: email, password: password);
+    await _offlineAuth.saveSession(session);
+    return session;
   }
 
-  Future<AuthSession> signInWithGoogle() async {
-    final googleSignIn = GoogleSignIn(scopes: ['email', 'profile']);
+  Future<AuthSession> signInWithGoogle({String lang = 'fr'}) async {
+    final googleSignIn = GoogleSignIn(
+      scopes: const ['email', 'profile'],
+      serverClientId: _googleWebClientId,
+    );
     final account = await googleSignIn.signIn();
     if (account == null) {
-      throw Exception('Connexion Google annulée.');
+      throw Exception(lang == 'en' ? 'Google sign-in cancelled.' : 'Connexion Google annulée.');
     }
     final auth = await account.authentication;
     final idToken = auth.idToken;
     if (idToken == null || idToken.isEmpty) {
       throw Exception(
-        "Impossible d'obtenir le jeton Google (idToken). Vérifiez le Client ID OAuth dans Google Cloud Console.",
+        lang == 'en'
+            ? 'Unable to obtain Google ID token. Check OAuth SHA-1 and Web Client ID in Google Cloud Console.'
+            : "Impossible d'obtenir le jeton Google (idToken). Vérifiez le SHA-1 Android et le Client ID Web dans Google Cloud Console.",
       );
     }
 
@@ -98,8 +81,8 @@ class AuthRepository {
       idToken: idToken,
       nom: nom.isNotEmpty ? nom : null,
       prenom: prenom.isNotEmpty ? prenom : null,
+      lang: lang,
     );
-    await _offlineAuth.cacheUserCredentials(user: session.user);
     await _offlineAuth.saveSession(session);
     return session;
   }
@@ -109,36 +92,18 @@ class AuthRepository {
     required String nom,
     required String prenom,
     required String dateNaissance,
+    String? lang,
   }) async {
-    try {
-      final updated = await _api.updateProfile(
-        token: current.token,
-        nom: nom,
-        prenom: prenom,
-        dateNaissance: dateNaissance,
-      );
-      final next = AuthSession(token: current.token, user: updated);
-      await _offlineAuth.cacheUserCredentials(user: updated);
-      await _offlineAuth.saveSession(next);
-      return next;
-    } catch (e) {
-      if (e is SocketException || e is TimeoutException || current.token.startsWith('offline-')) {
-        final updated = UserProfile(
-          id: current.user.id,
-          email: current.user.email,
-          nom: nom.trim(),
-          prenom: prenom.trim(),
-          dateNaissance: dateNaissance,
-          authProvider: current.user.authProvider,
-          profileComplete: true,
-          pendingSync: true,
-        );
-        final next = AuthSession(token: current.token, user: updated);
-        await _offlineAuth.cacheUserCredentials(user: updated);
-        await _offlineAuth.saveSession(next);
-        return next;
-      }
-      rethrow;
-    }
+    final effectiveLang = lang ?? current.user.lang;
+    final updated = await _api.updateProfile(
+      token: current.token,
+      nom: nom,
+      prenom: prenom,
+      dateNaissance: dateNaissance,
+      lang: effectiveLang,
+    );
+    final next = AuthSession(token: current.token, user: updated);
+    await _offlineAuth.saveSession(next);
+    return next;
   }
 }
