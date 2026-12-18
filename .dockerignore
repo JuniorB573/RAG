@@ -1,0 +1,13 @@
+.venv/
+.git/
+mobile/
+web/
+tests/
+scripts/
+*.ipynb
+.env
+.auth_secret
+users.db
+llm_cache/
+__pycache__/
+*.pyc
