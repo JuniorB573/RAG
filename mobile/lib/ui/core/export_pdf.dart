@@ -5,6 +5,32 @@ import 'package:printing/printing.dart';
 import '../../data/models/app_models.dart';
 import 'i18n.dart';
 
+String _pdfSafe(String text) {
+  final stripped = stripMarkdownForSpeech(text)
+      .replaceAll('’', "'")
+      .replaceAll('‘', "'")
+      .replaceAll('“', '"')
+      .replaceAll('”', '"')
+      .replaceAll('«', '"')
+      .replaceAll('»', '"')
+      .replaceAll('—', '-')
+      .replaceAll('–', '-')
+      .replaceAll('•', '-')
+      .replaceAll('…', '...')
+      .replaceAll('œ', 'oe')
+      .replaceAll('Œ', 'OE')
+      .replaceAll('€', 'EUR');
+  final sb = StringBuffer();
+  for (final rune in stripped.runes) {
+    if ((rune >= 0x20 && rune <= 0xff) || rune == 0x0a) {
+      sb.writeCharCode(rune);
+    } else {
+      sb.write(' ');
+    }
+  }
+  return sb.toString();
+}
+
 Future<void> exportThreadAsPdf(
   ConversationThread thread,
   String userName,
@@ -34,19 +60,21 @@ Future<void> exportThreadAsPdf(
         ),
         pw.SizedBox(height: 2),
         pw.Text(
-          isEn
-              ? 'Benin Digital Law AI Assistant — Exported conversation'
-              : 'Assistant juridique du Bénin — Discussion exportée',
+          _pdfSafe(
+            isEn
+                ? 'Benin Digital Law AI Assistant - Exported conversation'
+                : 'Assistant juridique du Bénin - Discussion exportée',
+          ),
           style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700),
         ),
         pw.SizedBox(height: 10),
         pw.Text(
-          thread.title,
+          _pdfSafe(thread.title),
           style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold),
         ),
         pw.SizedBox(height: 2),
         pw.Text(
-          '$userName  •  $dateStr',
+          _pdfSafe('$userName  |  $dateStr'),
           style: const pw.TextStyle(fontSize: 9.5, color: PdfColors.grey600),
         ),
         pw.Divider(height: 18, thickness: 0.7),
@@ -64,13 +92,13 @@ Future<void> exportThreadAsPdf(
           ),
           pw.SizedBox(height: 3),
           pw.Text(
-            stripMarkdownForSpeech(m.content),
+            _pdfSafe(m.content),
             style: const pw.TextStyle(fontSize: 10.5, lineSpacing: 3),
           ),
           if (m.sources.isNotEmpty) ...[
             pw.SizedBox(height: 4),
             pw.Text(
-              'Sources : ${m.sources.map((s) => s.label).join(' | ')}',
+              _pdfSafe('Sources : ${m.sources.map((s) => s.label).join(' | ')}'),
               style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey700),
             ),
           ],

@@ -9,6 +9,7 @@ export interface ConversationThread {
     id: string;
     role: "user" | "assistant";
     content: string;
+    imageDataUrl?: string;
     sources?: SourceItem[];
     refused?: boolean;
   }>;

@@ -116,11 +116,18 @@ export async function streamChat(
     provider_mode?: ProviderMode;
     law_filter?: string | null;
     lang?: AppLang;
+    image_base64?: string | null;
+    image_mime?: string | null;
     history: Array<{ role: "user" | "assistant"; content: string }>;
   },
   handlers: StreamHandlers
 ) {
   const lang: AppLang = params.lang === "en" ? "en" : "fr";
+
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    handlers.onError?.("");
+    return;
+  }
 
   try {
     const resp = await fetch(`${getApiUrl()}/api/chat/stream`, {
@@ -131,12 +138,15 @@ export async function streamChat(
         provider_mode: "online",
         law_filter: params.law_filter || null,
         lang,
+        image_base64: params.image_base64 || null,
+        image_mime: params.image_mime || null,
         history: params.history,
       }),
     });
 
     if (!resp.ok || !resp.body) {
-      throw new Error(`HTTP ${resp.status}`);
+      handlers.onError?.("");
+      return;
     }
 
     const reader = resp.body.getReader();
@@ -158,17 +168,11 @@ export async function streamChat(
         else if (ev.type === "sources") handlers.onSources?.(ev.sources || [], ev.retrieval_strategy || "");
         else if (ev.type === "token") handlers.onToken?.(ev.text || "");
         else if (ev.type === "done") handlers.onDone?.(ev);
-        else if (ev.type === "error") handlers.onError?.(ev.message || "Erreur serveur");
+        else if (ev.type === "error") handlers.onError?.("");
       }
     }
-  } catch (err) {
-    const msg =
-      err instanceof Error && err.message
-        ? err.message
-        : lang === "en"
-          ? "Online AI server unreachable. Check your internet connection."
-          : "Serveur IA en ligne inaccessible. Vérifiez votre connexion Internet.";
-    handlers.onError?.(msg);
+  } catch {
+    handlers.onError?.("");
   }
 }
 

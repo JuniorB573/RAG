@@ -250,3 +250,9 @@ def test_fastapi_endpoints(tmp_path, monkeypatch):
         body_en = chat_en.json()
         assert body_en["refused"] is False
         assert body_en["sources"]
+
+        bad_empty = client.post(
+            "/api/chat",
+            json={"question": "   ", "provider_mode": "offline", "lang": "fr", "history": []},
+        )
+        assert bad_empty.status_code == 422

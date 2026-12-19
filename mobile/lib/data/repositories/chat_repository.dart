@@ -16,7 +16,7 @@ class ChatStreamEvent {
     this.payload,
   });
 
-  final String type; // status | sources | token | done | error
+  final String type; // status | sources | token | done | cancelled
   final String? statusMessage;
   final String? token;
   final List<SourceItem>? sources;
@@ -71,6 +71,8 @@ class ChatRepository {
     required ProviderMode mode,
     String? lawFilter,
     String lang = 'fr',
+    String? imageBase64,
+    String? imageMime,
     required List<ChatMessage> history,
   }) async* {
     try {
@@ -86,6 +88,8 @@ class ChatRepository {
         mode: ProviderMode.online,
         lawFilter: lawFilter,
         lang: lang,
+        imageBase64: imageBase64,
+        imageMime: imageMime,
         history: apiHistory,
       )) {
         final type = ev['type']?.toString() ?? '';
@@ -112,16 +116,12 @@ class ChatRepository {
           );
           return;
         } else if (type == 'error') {
-          throw Exception(ev['message']?.toString() ?? 'Erreur serveur');
+          yield const ChatStreamEvent(type: 'cancelled');
+          return;
         }
       }
-    } catch (e) {
-      yield ChatStreamEvent(
-        type: 'error',
-        statusMessage: lang == 'en'
-            ? 'Online AI server unreachable ($e). Please check your internet connection.'
-            : 'Serveur IA en ligne inaccessible ($e). Vérifiez votre connexion Internet.',
-      );
+    } catch (_) {
+      yield const ChatStreamEvent(type: 'cancelled');
     }
   }
 

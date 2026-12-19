@@ -65,7 +65,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
 
   const envClientId = (process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "").split(",")[0].trim();
   const googleClientId = envClientId || DEFAULT_GOOGLE_WEB_CLIENT_ID;
-  const isOnline = backendOnline || (typeof navigator !== "undefined" ? navigator.onLine : true);
+  const isOnline = backendOnline && (typeof navigator !== "undefined" ? navigator.onLine : true);
   const canTryGoogle = Boolean(googleClientId && isOnline);
 
   useEffect(() => {

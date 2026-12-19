@@ -127,9 +127,15 @@ class ChatViewModel extends ChangeNotifier {
     }
   }
 
-  Future<void> sendQuestion(String rawQuestion, {String lang = 'fr'}) async {
+  Future<void> sendQuestion(
+    String rawQuestion, {
+    String lang = 'fr',
+    String? imageBase64,
+    String? imageMime,
+    VoidCallback? onNetworkFailure,
+  }) async {
     final q = rawQuestion.trim();
-    if (q.isEmpty || _loading) return;
+    if ((q.isEmpty && (imageBase64 == null || imageBase64.isEmpty)) || _loading) return;
 
     _activeThreadId ??= 'conv-${DateTime.now().millisecondsSinceEpoch}';
 
@@ -137,6 +143,7 @@ class ChatViewModel extends ChangeNotifier {
       id: 'u-${DateTime.now().millisecondsSinceEpoch}',
       role: 'user',
       content: q,
+      imageBase64: imageBase64,
     );
     final assistantId = 'a-${DateTime.now().millisecondsSinceEpoch}';
     final placeholder = ChatMessage(id: assistantId, role: 'assistant', content: '');
@@ -149,12 +156,15 @@ class ChatViewModel extends ChangeNotifier {
 
     var acc = '';
     var sourcesBuf = <SourceItem>[];
+    var aborted = false;
 
     await for (final ev in _repository.ask(
       question: q,
       mode: ProviderMode.online,
       lawFilter: _lawFilter,
       lang: lang,
+      imageBase64: imageBase64,
+      imageMime: imageMime,
       history: historySnapshot,
     )) {
       if (ev.type == 'status') {
@@ -176,19 +186,17 @@ class ChatViewModel extends ChangeNotifier {
             refused: p.refused,
           ),
         );
-      } else if (ev.type == 'error') {
-        _updateAssistant(
-          assistantId,
-          (m) => m.copyWith(
-            content: ev.statusMessage ??
-                (lang == 'en' ? 'An error occurred.' : 'Une erreur est survenue.'),
-          ),
-        );
+      } else if (ev.type == 'cancelled') {
+        aborted = true;
+        _messages = _messages.where((m) => m.id != assistantId).toList();
       }
     }
 
     _loading = false;
     _statusMessage = null;
+    if (aborted) {
+      onNetworkFailure?.call();
+    }
     await _syncActiveThread(q);
     notifyListeners();
   }

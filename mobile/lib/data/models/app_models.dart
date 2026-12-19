@@ -118,6 +118,7 @@ class ChatMessage {
     required this.role,
     required this.content,
     this.sources = const [],
+    this.imageBase64,
     this.provider,
     this.model,
     this.latencyS,
@@ -128,6 +129,7 @@ class ChatMessage {
   final String role;
   final String content;
   final List<SourceItem> sources;
+  final String? imageBase64;
   final String? provider;
   final String? model;
   final double? latencyS;
@@ -136,6 +138,7 @@ class ChatMessage {
   ChatMessage copyWith({
     String? content,
     List<SourceItem>? sources,
+    String? imageBase64,
     String? provider,
     String? model,
     double? latencyS,
@@ -146,6 +149,7 @@ class ChatMessage {
       role: role,
       content: content ?? this.content,
       sources: sources ?? this.sources,
+      imageBase64: imageBase64 ?? this.imageBase64,
       provider: provider ?? this.provider,
       model: model ?? this.model,
       latencyS: latencyS ?? this.latencyS,
@@ -160,6 +164,7 @@ class ChatMessage {
         sources: (json['sources'] as List<dynamic>? ?? [])
             .map((e) => SourceItem.fromJson(e as Map<String, dynamic>))
             .toList(),
+        imageBase64: json['image_base64']?.toString(),
         provider: json['provider']?.toString(),
         model: json['model']?.toString(),
         latencyS: json['latency_s'] is num
@@ -173,6 +178,7 @@ class ChatMessage {
         'role': role,
         'content': content,
         'sources': sources.map((s) => s.toJson()).toList(),
+        'image_base64': imageBase64,
         'provider': provider,
         'model': model,
         'latency_s': latencyS,

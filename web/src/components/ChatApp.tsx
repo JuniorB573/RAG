@@ -32,6 +32,7 @@ import {
   Pencil,
   MoreHorizontal,
   Pin,
+  Camera,
 } from "lucide-react";
 import { fetchFullArticle, fetchHealth, streamChat, updateProfile } from "@/lib/api";
 import { ConversationThread } from "@/lib/conversations";
@@ -118,8 +119,14 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   const [isListening, setIsListening] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  const [pendingPhoto, setPendingPhoto] = useState<{
+    dataUrl: string;
+    base64: string;
+    mime: string;
+  } | null>(null);
 
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
   const dictatingBaseRef = useRef<string>("");
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -159,11 +166,12 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   useEffect(() => {
     if (!profileMenuOpen && !threadMenuId) return;
     const onDown = (e: MouseEvent) => {
-      if (profileMenuOpen && profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as HTMLElement | null;
+      if (profileMenuOpen && profileMenuRef.current && !profileMenuRef.current.contains(target)) {
         setProfileMenuOpen(false);
         setLangSubmenuOpen(false);
       }
-      if (threadMenuId) {
+      if (threadMenuId && !target?.closest("[data-thread-menu]")) {
         setThreadMenuId(null);
       }
     };
@@ -185,17 +193,22 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   useEffect(() => {
     const checkOnline = async () => {
       const navOn = typeof navigator !== "undefined" ? navigator.onLine : true;
+      if (!navOn) {
+        setIsOnline(false);
+        return;
+      }
       const h = await fetchHealth();
-      setIsOnline(Boolean(h) || navOn);
+      setIsOnline(Boolean(h));
     };
+    const onOffline = () => setIsOnline(false);
     checkOnline();
-    const id = setInterval(checkOnline, 25000);
+    const id = setInterval(checkOnline, 12000);
     window.addEventListener("online", checkOnline);
-    window.addEventListener("offline", checkOnline);
+    window.addEventListener("offline", onOffline);
     return () => {
       clearInterval(id);
       window.removeEventListener("online", checkOnline);
-      window.removeEventListener("offline", checkOnline);
+      window.removeEventListener("offline", onOffline);
     };
   }, []);
 
@@ -351,6 +364,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
         id: m.id,
         role: m.role,
         content: m.content,
+        ...(m.imageDataUrl ? { imageDataUrl: m.imageDataUrl } : {}),
         sources: m.sources,
         refused: m.refused,
       }));
@@ -393,6 +407,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
         id: m.id,
         role: m.role,
         content: m.content,
+        imageDataUrl: m.imageDataUrl,
         sources: m.sources,
         refused: m.refused,
       }))
@@ -428,22 +443,65 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
     setEditingTitle("");
   };
 
+  const handlePhotoCaptured = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !file.type.startsWith("image/")) return;
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rawUrl = String(reader.result || "");
+      const img = new Image();
+      img.onload = () => {
+        const maxSide = 1024;
+        const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, w, h);
+          const dataUrl = canvas.toDataURL("image/jpeg", 0.78);
+          const base64 = dataUrl.split(",")[1] || "";
+          setPendingPhoto({ dataUrl, base64, mime: "image/jpeg" });
+        }
+      };
+      img.src = rawUrl;
+    };
+    reader.readAsDataURL(file);
+  };
+
   const sendQuestion = async (rawQ?: string) => {
-    const q = (rawQ ?? input).trim();
+    const photo = rawQ ? null : pendingPhoto;
+    const rawText = (rawQ ?? input).trim();
+    const q = rawText || (photo ? t.photoDefaultPrompt : "");
     if (!q || loading) return;
+    if (!isOnline || (typeof navigator !== "undefined" && !navigator.onLine)) {
+      return;
+    }
     if (isListening) {
       try {
         recognitionRef.current?.stop();
       } catch {}
       setIsListening(false);
     }
-    if (!rawQ) setInput("");
+    if (!rawQ) {
+      setInput("");
+      setPendingPhoto(null);
+    }
     setActiveView("chat");
 
     const threadId = activeThreadId || `conv-${Date.now()}`;
     if (!activeThreadId) setActiveThreadId(threadId);
 
-    const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: "user", content: q };
+    const userMsg: ChatMessage = {
+      id: `u-${Date.now()}`,
+      role: "user",
+      content: q,
+      ...(photo ? { imageDataUrl: photo.dataUrl } : {}),
+    };
     const assistantId = `a-${Date.now()}`;
     const placeholder: ChatMessage = { id: assistantId, role: "assistant", content: "" };
 
@@ -463,6 +521,8 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
         provider_mode: "online",
         law_filter: lawFilter || null,
         lang,
+        image_base64: photo?.base64 || null,
+        image_mime: photo?.mime || null,
         history: historyForApi,
       },
       {
@@ -497,14 +557,13 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
           setStatusMsg(null);
           setLoading(false);
         },
-        onError: (errMsg) => {
+        onError: () => {
           setMessages((prev) => {
-            const finalized = prev.map((m) =>
-              m.id === assistantId ? { ...m, content: errMsg } : m
-            );
-            syncMessagesToThread(threadId, finalized, q);
-            return finalized;
+            const cleaned = prev.filter((m) => m.id !== assistantId);
+            syncMessagesToThread(threadId, cleaned, q);
+            return cleaned;
           });
+          setIsOnline(false);
           setStatusMsg(null);
           setLoading(false);
         },
@@ -690,75 +749,77 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                       )}
                     </div>
                     {!isEditing && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setThreadMenuId(menuOpen ? null : tItem.id);
-                        }}
-                        className={`p-1 rounded-lg hover:bg-current/10 shrink-0 transition ${
-                          menuOpen ? "opacity-100 bg-current/10" : "opacity-0 group-hover:opacity-75 hover:!opacity-100"
-                        }`}
-                      >
-                        <MoreHorizontal className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                      <div data-thread-menu="true" className="relative shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setThreadMenuId(menuOpen ? null : tItem.id);
+                          }}
+                          className={`p-1 rounded-lg hover:bg-current/10 transition ${
+                            menuOpen ? "opacity-100 bg-current/10" : "opacity-75 md:opacity-0 md:group-hover:opacity-75 hover:!opacity-100"
+                          }`}
+                        >
+                          <MoreHorizontal className="w-3.5 h-3.5" />
+                        </button>
 
-                    {menuOpen && (
-                      <div
-                        onClick={(e) => e.stopPropagation()}
-                        className={`absolute right-1 top-full mt-1 w-44 rounded-2xl border shadow-xl p-1.5 z-50 ${
-                          darkMode
-                            ? "bg-[#232320] border-[#383833] text-[#ECECEC]"
-                            : "bg-white border-[#E4E1D6] text-[#1F1E1B]"
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={(e) => togglePinThread(e, tItem.id)}
-                          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs hover:bg-current/10 transition"
-                        >
-                          <Pin className="w-3.5 h-3.5 opacity-75" />
-                          <span>{tItem.pinned ? t.unpin : t.pin}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            setThreadMenuId(null);
-                            startRenameThread(e, tItem);
-                          }}
-                          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs hover:bg-current/10 transition"
-                        >
-                          <Pencil className="w-3.5 h-3.5 opacity-75" />
-                          <span>{t.rename}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setThreadMenuId(null);
-                            exportThreadAsPdf(
-                              tItem,
-                              `${session.user.prenom} ${session.user.nom}`.trim(),
-                              lang
-                            );
-                          }}
-                          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs hover:bg-current/10 transition"
-                        >
-                          <Download className="w-3.5 h-3.5 opacity-75" />
-                          <span>{t.exportChat}</span>
-                        </button>
-                        <div className="my-1 border-t border-current/10" />
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            setThreadMenuId(null);
-                            deleteThread(e, tItem.id);
-                          }}
-                          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-rose-400 hover:bg-rose-500/10 transition"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>{t.deleteChat}</span>
-                        </button>
+                        {menuOpen && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className={`absolute right-0 top-full mt-1 w-44 rounded-2xl border shadow-xl p-1.5 z-50 ${
+                              darkMode
+                                ? "bg-[#232320] border-[#383833] text-[#ECECEC]"
+                                : "bg-white border-[#E4E1D6] text-[#1F1E1B]"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={(e) => togglePinThread(e, tItem.id)}
+                              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs hover:bg-current/10 transition"
+                            >
+                              <Pin className="w-3.5 h-3.5 opacity-75" />
+                              <span>{tItem.pinned ? t.unpin : t.pin}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                setThreadMenuId(null);
+                                startRenameThread(e, tItem);
+                              }}
+                              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs hover:bg-current/10 transition"
+                            >
+                              <Pencil className="w-3.5 h-3.5 opacity-75" />
+                              <span>{t.rename}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setThreadMenuId(null);
+                                exportThreadAsPdf(
+                                  tItem,
+                                  `${session.user.prenom} ${session.user.nom}`.trim(),
+                                  lang
+                                );
+                              }}
+                              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs hover:bg-current/10 transition"
+                            >
+                              <Download className="w-3.5 h-3.5 opacity-75" />
+                              <span>{t.exportChat}</span>
+                            </button>
+                            <div className="my-1 border-t border-current/10" />
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                setThreadMenuId(null);
+                                deleteThread(e, tItem.id);
+                              }}
+                              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-rose-400 hover:bg-rose-500/10 transition"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>{t.deleteChat}</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -971,6 +1032,26 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                     }}
                     className={`border rounded-3xl p-3 space-y-3 ${inputBoxCls}`}
                   >
+                    {pendingPhoto && (
+                      <div className="flex items-center gap-2.5 px-1">
+                        <div className="relative">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={pendingPhoto.dataUrl}
+                            alt="Photo"
+                            className="w-16 h-16 object-cover rounded-xl border border-current/20"
+                          />
+                          <button
+                            type="button"
+                            title={t.removePhoto}
+                            onClick={() => setPendingPhoto(null)}
+                            className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-black/80 text-white flex items-center justify-center text-xs"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     <textarea
                       rows={2}
                       value={input}
@@ -988,7 +1069,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                       <select
                         value={lawFilter}
                         onChange={(e) => setLawFilter(e.target.value)}
-                        className="min-w-0 flex-1 max-w-[68%] truncate text-xs bg-transparent border border-current/15 rounded-xl px-2.5 py-1.5 opacity-80 focus:outline-none"
+                        className="min-w-0 flex-1 max-w-[60%] truncate text-xs bg-transparent border border-current/15 rounded-xl px-2.5 py-1.5 opacity-80 focus:outline-none"
                       >
                         <option value="" className="text-black">
                           {t.allLaws}
@@ -1003,9 +1084,19 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
+                          onClick={() => cameraInputRef.current?.click()}
+                          disabled={loading || !isOnline}
+                          title={t.takePhoto}
+                          className="w-9 h-9 rounded-xl border border-current/15 opacity-75 hover:opacity-100 disabled:opacity-35 flex items-center justify-center transition"
+                        >
+                          <Camera className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
                           onClick={toggleDictation}
+                          disabled={loading || !isOnline}
                           title={isListening ? t.stopDictate : t.dictate}
-                          className={`w-9 h-9 rounded-xl border flex items-center justify-center transition ${
+                          className={`w-9 h-9 rounded-xl border flex items-center justify-center transition disabled:opacity-35 ${
                             isListening
                               ? "bg-rose-500 text-white border-rose-500 animate-pulse"
                               : "border-current/15 opacity-75 hover:opacity-100"
@@ -1015,7 +1106,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                         </button>
                         <button
                           type="submit"
-                          disabled={loading || !input.trim()}
+                          disabled={loading || !isOnline || (!input.trim() && !pendingPhoto)}
                           className="w-9 h-9 rounded-xl bg-[#0B6E4F] hover:bg-emerald-700 disabled:opacity-40 text-white flex items-center justify-center transition"
                         >
                           <Send className="w-4 h-4" />
@@ -1048,8 +1139,16 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                     {messages.map((m) => (
                       <div key={m.id} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
                         {m.role === "user" ? (
-                          <div className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm whitespace-pre-wrap break-words ${cardCls}`}>
-                            {m.content}
+                          <div className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm whitespace-pre-wrap break-words space-y-2 ${cardCls}`}>
+                            {m.imageDataUrl && (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={m.imageDataUrl}
+                                alt="Photo"
+                                className="max-h-52 rounded-xl object-contain"
+                              />
+                            )}
+                            <div>{m.content}</div>
                           </div>
                         ) : (
                           <div className="w-full min-w-0 flex gap-2.5 sm:gap-3.5 items-start">
@@ -1151,6 +1250,26 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                     {voiceError && (
                       <p className="text-xs text-center text-amber-400">{voiceError}</p>
                     )}
+                    {pendingPhoto && (
+                      <div className="flex items-center gap-2 px-1">
+                        <div className="relative">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={pendingPhoto.dataUrl}
+                            alt="Photo"
+                            className="w-14 h-14 object-cover rounded-xl border border-current/20"
+                          />
+                          <button
+                            type="button"
+                            title={t.removePhoto}
+                            onClick={() => setPendingPhoto(null)}
+                            className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-black/80 text-white flex items-center justify-center text-xs"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
@@ -1182,9 +1301,19 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                       </select>
                       <button
                         type="button"
+                        onClick={() => cameraInputRef.current?.click()}
+                        disabled={loading || !isOnline}
+                        title={t.takePhoto}
+                        className="p-2.5 rounded-xl border border-current/15 opacity-75 hover:opacity-100 disabled:opacity-35 transition"
+                      >
+                        <Camera className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
                         onClick={toggleDictation}
+                        disabled={loading || !isOnline}
                         title={isListening ? t.stopDictate : t.dictate}
-                        className={`p-2.5 rounded-xl border transition ${
+                        className={`p-2.5 rounded-xl border transition disabled:opacity-35 ${
                           isListening
                             ? "bg-rose-500 text-white border-rose-500 animate-pulse"
                             : "border-current/15 opacity-75 hover:opacity-100"
@@ -1194,7 +1323,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                       </button>
                       <button
                         type="submit"
-                        disabled={loading || !input.trim()}
+                        disabled={loading || !isOnline || (!input.trim() && !pendingPhoto)}
                         className="p-2.5 rounded-xl bg-[#0B6E4F] hover:bg-emerald-700 disabled:opacity-40 text-white transition"
                       >
                         <Send className="w-4 h-4" />
@@ -1208,6 +1337,15 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
           </>
         )}
       </main>
+
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handlePhotoCaptured}
+        className="hidden"
+      />
 
       {articleModal && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">

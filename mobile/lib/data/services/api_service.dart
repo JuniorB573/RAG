@@ -136,6 +136,8 @@ class ApiService {
     required ProviderMode mode,
     String? lawFilter,
     String lang = 'fr',
+    String? imageBase64,
+    String? imageMime,
     required List<Map<String, String>> history,
   }) async* {
     final client = http.Client();
@@ -147,6 +149,8 @@ class ApiService {
         'provider_mode': mode.name,
         'law_filter': lawFilter,
         'lang': lang,
+        'image_base64': ?imageBase64,
+        'image_mime': ?imageMime,
         'history': history,
       });
 

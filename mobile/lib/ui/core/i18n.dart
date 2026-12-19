@@ -79,6 +79,11 @@ class AppStrings {
   String get stopListen => isEn ? 'Stop' : 'Arrêter';
   String get dictate => isEn ? 'Voice dictation' : 'Dictée vocale';
   String get stopDictate => isEn ? 'Stop dictation' : 'Arrêter la dictée';
+  String get takePhoto => isEn ? 'Take photo' : 'Prendre une photo';
+  String get removePhoto => isEn ? 'Remove photo' : 'Retirer la photo';
+  String get photoDefaultPrompt => isEn
+      ? 'Analyze this photo under Benin digital law and the Penal Code.'
+      : 'Analyse cette photo selon le droit du numérique et le Code pénal du Bénin.';
   String get micUnavailable => isEn
       ? 'Speech recognition unavailable on this device.'
       : 'Reconnaissance vocale indisponible sur cet appareil.';
@@ -112,13 +117,18 @@ class AppStrings {
 }
 
 String stripMarkdownForSpeech(String md) {
-  return md
+  var s = md
       .replaceAll(RegExp(r'^#{1,6}\s+', multiLine: true), '')
-      .replaceAll(RegExp(r'\*\*([^*]+)\*\*'), r'$1')
-      .replaceAll(RegExp(r'\*([^*]+)\*'), r'$1')
-      .replaceAll(RegExp(r'`([^`]+)`'), r'$1')
-      .replaceAll(RegExp(r'\[([^\]]+)\]\([^)]+\)'), r'$1')
+      .replaceAllMapped(RegExp(r'\*\*([^*]+)\*\*'), (m) => m.group(1) ?? '')
+      .replaceAllMapped(RegExp(r'\*([^*]+)\*'), (m) => m.group(1) ?? '')
+      .replaceAllMapped(RegExp(r'`([^`]+)`'), (m) => m.group(1) ?? '')
+      .replaceAllMapped(RegExp(r'\[([^\]]+)\]\([^)]+\)'), (m) => m.group(1) ?? '')
+      .replaceAllMapped(RegExp(r'\[([^\]]+)\]'), (m) => m.group(1) ?? '')
       .replaceAll(RegExp(r'^\s*[-*•]\s+', multiLine: true), '')
-      .replaceAll(RegExp(r'\s+'), ' ')
-      .trim();
+      .replaceAll(RegExp(r'\bn°\s*', caseSensitive: false), 'numéro ');
+  // Regrouper les milliers (ex: 500 000 -> 500000) pour une lecture vocale fluide
+  s = s.replaceAllMapped(RegExp(r'(\d)[\s\u00a0]+(\d{3})\b'), (m) => '${m.group(1)}${m.group(2)}');
+  s = s.replaceAllMapped(RegExp(r'(\d)[\s\u00a0]+(\d{3})\b'), (m) => '${m.group(1)}${m.group(2)}');
+  s = s.replaceAll(RegExp(r'\bFCFA\b', caseSensitive: false), 'francs CFA');
+  return s.replaceAll(RegExp(r'\s+'), ' ').trim();
 }

@@ -48,6 +48,9 @@ export const TRANSLATIONS = {
     stopListen: "Arrêter",
     dictate: "Dicter la question",
     stopDictate: "Arrêter la dictée",
+    takePhoto: "Prendre une photo",
+    removePhoto: "Retirer la photo",
+    photoDefaultPrompt: "Analyse cette photo selon le droit du numérique et le Code pénal du Bénin.",
     voiceUnsupported: "Dictée vocale non supportée par ce navigateur.",
     analyzing: "Analyse des textes juridiques…",
     drafting: "Rédaction de l'explication…",
@@ -115,6 +118,9 @@ export const TRANSLATIONS = {
     stopListen: "Stop",
     dictate: "Voice input",
     stopDictate: "Stop listening",
+    takePhoto: "Take photo",
+    removePhoto: "Remove photo",
+    photoDefaultPrompt: "Analyze this photo under Benin digital law and the Penal Code.",
     voiceUnsupported: "Voice dictation is not supported by this browser.",
     analyzing: "Analyzing legal provisions…",
     drafting: "Drafting explanation…",
@@ -146,9 +152,16 @@ export function stripMarkdownForSpeech(md: string): string {
     .replace(/#{1,6}\s*/g, "")
     .replace(/\*\*([^*]+)\*\*/g, "$1")
     .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/\[([^\]]+)\]/g, "$1")
     .replace(/^\s*[-*•]\s+/gm, "")
+    .replace(/\bn°\s*/gi, "numéro ")
+    .replace(/(\d)[\s\u00a0]+(\d{3})\b/g, "$1$2")
+    .replace(/(\d)[\s\u00a0]+(\d{3})\b/g, "$1$2")
+    .replace(/\bFCFA\b/gi, "francs CFA")
     .replace(/\n{2,}/g, ". ")
     .replace(/\n/g, " ")
+    .replace(/\s+/g, " ")
     .trim();
 }

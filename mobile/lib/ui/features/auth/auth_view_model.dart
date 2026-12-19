@@ -74,8 +74,18 @@ class AuthViewModel extends ChangeNotifier {
   }
 
   Future<void> refreshServerStatus() async {
-    _serverOnline = await _repository.checkServerOnline();
-    notifyListeners();
+    final next = await _repository.checkServerOnline();
+    if (_serverOnline != next) {
+      _serverOnline = next;
+      notifyListeners();
+    }
+  }
+
+  void setServerOnline(bool value) {
+    if (_serverOnline != value) {
+      _serverOnline = value;
+      notifyListeners();
+    }
   }
 
   Future<void> login(String email, String password) async {

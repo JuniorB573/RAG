@@ -1,5 +1,6 @@
 """Routeur LLM hybride (Online Gemini <-> Offline Ollama / GGUF / Extractif) + streaming + mémoire."""
 
+import base64
 import hashlib
 import json
 import os
@@ -206,12 +207,38 @@ def _call_gemini(prompt: str, system: str | None = None, kind: str = "generation
     raise RuntimeError(f"Échec Gemini après {retries} tentatives : {last_err}")
 
 
-def _stream_gemini(prompt: str, system: str | None = None, temperature: float | None = None, max_tokens: int | None = None) -> Iterator[tuple[str, dict | None]]:
-    """Streame les tokens Gemini. Utilise le cache si déjà présent."""
+def _decode_image(image_base64: str | None, image_mime: str | None) -> tuple[bytes, str] | None:
+    if not image_base64:
+        return None
+    raw_b64 = image_base64.strip()
+    mime = (image_mime or "image/jpeg").strip().lower()
+    if raw_b64.startswith("data:") and "," in raw_b64:
+        header, raw_b64 = raw_b64.split(",", 1)
+        if ";" in header:
+            mime = header[5:].split(";", 1)[0].strip().lower() or mime
+    if mime not in ("image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"):
+        mime = "image/jpeg"
+    if mime == "image/jpg":
+        mime = "image/jpeg"
+    try:
+        data = base64.b64decode(raw_b64, validate=False)
+        return (data, mime) if data else None
+    except Exception:
+        return None
+
+
+def _stream_gemini(
+    prompt: str,
+    system: str | None = None,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    image_data: tuple[bytes, str] | None = None,
+) -> Iterator[tuple[str, dict | None]]:
+    """Streame les tokens Gemini. Utilise le cache si déjà présent (texte seul)."""
     temp = CONFIG["TEMPERATURE"] if temperature is None else temperature
     mx = max_tokens or CONFIG["MAX_OUTPUT_TOKENS"]
-    cfile = _cache_file(CONFIG["LLM_MODEL"], system, prompt, temp, mx)
-    if USE_CACHE and cfile.exists():
+    cfile = _cache_file(CONFIG["LLM_MODEL"], system, prompt, temp, mx) if image_data is None else None
+    if USE_CACHE and cfile is not None and cfile.exists():
         rec = json.loads(cfile.read_text(encoding="utf-8"))
         stats = {**rec["stats"], "cached": True, "provider": "gemini"}
         yield rec["text"], stats
@@ -220,6 +247,11 @@ def _stream_gemini(prompt: str, system: str | None = None, temperature: float | 
     from google.genai import types
 
     cfg = types.GenerateContentConfig(system_instruction=system, temperature=temp, max_output_tokens=mx)
+    contents: object = (
+        [types.Part.from_bytes(data=image_data[0], mime_type=image_data[1]), prompt]
+        if image_data is not None
+        else prompt
+    )
     models = [CONFIG["LLM_MODEL"]] + [m for m in CONFIG.get("LLM_FALLBACKS", []) if m != CONFIG["LLM_MODEL"]]
     alive = [m for m in models if m not in _DEAD_MODELS]
     if not alive:
@@ -230,7 +262,7 @@ def _stream_gemini(prompt: str, system: str | None = None, temperature: float | 
         try:
             t0 = time.time()
             acc = []
-            for chunk in get_client().models.generate_content_stream(model=model, contents=prompt, config=cfg):
+            for chunk in get_client().models.generate_content_stream(model=model, contents=contents, config=cfg):
                 piece = getattr(chunk, "text", None) or ""
                 if piece:
                     acc.append(piece)
@@ -242,7 +274,7 @@ def _stream_gemini(prompt: str, system: str | None = None, temperature: float | 
                 "latency_s": round(time.time() - t0, 3),
                 "cached": False,
             }
-            if USE_CACHE and full_text:
+            if USE_CACHE and cfile is not None and full_text:
                 cfile.parent.mkdir(parents=True, exist_ok=True)
                 cfile.write_text(json.dumps({"text": full_text, "stats": stats}, ensure_ascii=False), encoding="utf-8")
             yield "", stats
@@ -565,6 +597,40 @@ RULES:
 Keep your reply natural and concise in English (3-5 sentences max)."""
 
 
+def _extract_photo_legal_query(image_data: tuple[bytes, str], user_question: str) -> str:
+    """Extrait quelques mots-clés juridiques de la photo pour interroger le corpus béninois."""
+    try:
+        from google.genai import types
+
+        prompt = (
+            "Observe cette photo et la question utilisateur ci-dessous. "
+            "Si l'image montre du texte juridique, un message, une capture d'écran, un document ou une situation liée au numérique, "
+            "écris une courte requête de recherche (10 à 20 mots max) en français décrivant les concepts juridiques ou numéros d'articles visibles. "
+            "Si l'image n'a aucun rapport avec le droit ou le numérique (ex. selfie, paysage, objet ordinaire), réponds exactement : HORS_SUJET.\n"
+            f"Question utilisateur : {user_question}"
+        )
+        cfg = types.GenerateContentConfig(temperature=0.0, max_output_tokens=80)
+        models = [CONFIG["LLM_MODEL"]] + [m for m in CONFIG.get("LLM_FALLBACKS", []) if m != CONFIG["LLM_MODEL"]]
+        for model in models:
+            if model in _DEAD_MODELS:
+                continue
+            try:
+                r = get_client().models.generate_content(
+                    model=model,
+                    contents=[types.Part.from_bytes(data=image_data[0], mime_type=image_data[1]), prompt],
+                    config=cfg,
+                )
+                txt = (r.text or "").strip()
+                if txt and "HORS_SUJET" not in txt.upper():
+                    return f"{user_question} {txt}".strip()
+                return user_question
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return user_question
+
+
 def stream_answer(
     idx: Index,
     question: str,
@@ -576,6 +642,8 @@ def stream_answer(
     history: list[dict] | None = None,
     ollama_model: str | None = None,
     lang: str = "fr",
+    image_base64: str | None = None,
+    image_mime: str | None = None,
 ) -> Iterator[dict]:
     """Générateur d'événements pour streaming SSE : status, sources, token, done."""
     t0 = time.time()
@@ -584,6 +652,12 @@ def stream_answer(
     refusal_msg = REFUSAL_EN if is_en else REFUSAL
     pmode = (provider_mode or CONFIG["PROVIDER_MODE"]).lower()
     offline_flag = pmode == "offline"
+    image_data = _decode_image(image_base64, image_mime)
+    clean_question = (question or "").strip() or (
+        "Analyze this photo under Benin digital law and the Penal Code."
+        if is_en
+        else "Analyse cette photo selon le droit du numérique et le Code pénal du Bénin."
+    )
 
     yield {
         "type": "status",
@@ -591,9 +665,13 @@ def stream_answer(
         "message": "Searching Beninese legal texts…" if is_en else "Recherche dans les lois béninoises…",
     }
 
+    search_question = clean_question
+    if image_data is not None and pmode in ("auto", "online") and _has_internet():
+        search_question = _extract_photo_legal_query(image_data, clean_question)
+
     variants, sources, retrieval_strategy = select_sources(
         idx,
-        question,
+        search_question,
         mode=mode,
         multiquery=multiquery,
         reranker=reranker,
@@ -615,11 +693,15 @@ def stream_answer(
             if has_key and _has_internet():
                 try:
                     off_sys = _OFFTOPIC_SYSTEM_EN if is_en else _OFFTOPIC_SYSTEM_FR
-                    off_prompt = f"{_format_history_block(history)}MESSAGE UTILISATEUR : {question}"
+                    off_prompt = f"{_format_history_block(history)}MESSAGE UTILISATEUR : {clean_question}"
                     acc = []
                     meta = {}
                     for piece, stats in _stream_gemini(
-                        off_prompt, system=off_sys, temperature=0.5, max_tokens=300
+                        off_prompt,
+                        system=off_sys,
+                        temperature=0.5,
+                        max_tokens=300,
+                        image_data=image_data,
                     ):
                         if piece:
                             acc.append(piece)
@@ -657,7 +739,7 @@ def stream_answer(
         }
         return
 
-    prompt = _build_prompt(question, sources, history=history)
+    prompt = _build_prompt(clean_question, sources, history=history)
     temp = CONFIG["TEMPERATURE"]
     mx = CONFIG["MAX_OUTPUT_TOKENS"]
 
@@ -680,7 +762,13 @@ def stream_answer(
             try:
                 acc = []
                 meta = {}
-                for piece, stats in _stream_gemini(prompt, system=sys_prompt, temperature=temp, max_tokens=mx):
+                for piece, stats in _stream_gemini(
+                    prompt,
+                    system=sys_prompt,
+                    temperature=temp,
+                    max_tokens=mx,
+                    image_data=image_data,
+                ):
                     if piece:
                         acc.append(piece)
                         yield {"type": "token", "text": piece}
@@ -772,6 +860,8 @@ def answer(
     history: list[dict] | None = None,
     ollama_model: str | None = None,
     lang: str = "fr",
+    image_base64: str | None = None,
+    image_mime: str | None = None,
 ) -> dict:
     """Exécution synchrone complète du pipeline RAG hybride Online/Offline."""
     out = {
@@ -799,6 +889,8 @@ def answer(
         history=history,
         ollama_model=ollama_model,
         lang=lang,
+        image_base64=image_base64,
+        image_mime=image_mime,
     ):
         etype = ev["type"]
         if etype == "sources":

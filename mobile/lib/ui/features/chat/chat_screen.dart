@@ -1,5 +1,10 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 import '../../../data/models/app_models.dart';
@@ -35,7 +40,9 @@ class _ChatScreenState extends State<ChatScreen> {
   final _scrollCtrl = ScrollController();
   final stt.SpeechToText _speech = stt.SpeechToText();
   final FlutterTts _tts = FlutterTts();
+  final ImagePicker _picker = ImagePicker();
 
+  Timer? _connectivityTimer;
   bool _showLibrary = false;
   bool _profileMenuOpen = false;
   bool _langSubmenuOpen = false;
@@ -43,6 +50,8 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _isListening = false;
   String? _speakingMessageId;
   String _dictationBase = '';
+  String? _pendingPhotoBase64;
+  Uint8List? _pendingPhotoBytes;
 
   @override
   void initState() {
@@ -50,6 +59,11 @@ class _ChatScreenState extends State<ChatScreen> {
     final uid = widget.authViewModel.session?.user.id ?? 'guest';
     widget.chatViewModel.initForUser(uid);
     _initVoice();
+    widget.authViewModel.refreshServerStatus();
+    _connectivityTimer = Timer.periodic(
+      const Duration(seconds: 12),
+      (_) => widget.authViewModel.refreshServerStatus(),
+    );
   }
 
   Future<void> _initVoice() async {
@@ -69,11 +83,31 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    _connectivityTimer?.cancel();
     _speech.stop();
     _tts.stop();
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _takePhoto() async {
+    if (!widget.authViewModel.serverOnline) return;
+    try {
+      final picked = await _picker.pickImage(
+        source: ImageSource.camera,
+        maxWidth: 1024,
+        maxHeight: 1024,
+        imageQuality: 78,
+      );
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (!mounted) return;
+      setState(() {
+        _pendingPhotoBytes = bytes;
+        _pendingPhotoBase64 = base64Encode(bytes);
+      });
+    } catch (_) {}
   }
 
   Future<void> _toggleDictation() async {
@@ -314,13 +348,30 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   void _sendCurrentQuestion() {
+    if (!widget.authViewModel.serverOnline) return;
     if (_isListening) {
       _speech.stop();
       setState(() => _isListening = false);
     }
-    final txt = _inputCtrl.text;
+    final lang = widget.authViewModel.lang;
+    final t = AppStrings.of(lang);
+    final raw = _inputCtrl.text.trim();
+    final photoB64 = _pendingPhotoBase64;
+    if (raw.isEmpty && (photoB64 == null || photoB64.isEmpty)) return;
+
+    final question = raw.isNotEmpty ? raw : t.photoDefaultPrompt;
     _inputCtrl.clear();
-    widget.chatViewModel.sendQuestion(txt, lang: widget.authViewModel.lang);
+    setState(() {
+      _pendingPhotoBase64 = null;
+      _pendingPhotoBytes = null;
+    });
+    widget.chatViewModel.sendQuestion(
+      question,
+      lang: lang,
+      imageBase64: photoB64,
+      imageMime: photoB64 != null ? 'image/jpeg' : null,
+      onNetworkFailure: () => widget.authViewModel.setServerOnline(false),
+    );
   }
 
   @override
@@ -482,20 +533,25 @@ class _ChatScreenState extends State<ChatScreen> {
                                 ),
                                 trailing: PopupMenuButton<String>(
                                   icon: const Icon(Icons.more_horiz, size: 18),
-                                  onSelected: (action) {
+                                  onSelected: (action) async {
                                     if (action == 'pin') {
-                                      vm.togglePinThread(th.id);
+                                      await vm.togglePinThread(th.id);
                                     } else if (action == 'rename') {
-                                      _openRenameDialog(th);
+                                      Navigator.pop(context);
+                                      await Future<void>.delayed(const Duration(milliseconds: 120));
+                                      if (mounted) _openRenameDialog(th);
                                     } else if (action == 'export') {
                                       Navigator.pop(context);
-                                      exportThreadAsPdf(
-                                        th,
-                                        '${user.prenom} ${user.nom}'.trim(),
-                                        lang,
-                                      );
+                                      await Future<void>.delayed(const Duration(milliseconds: 120));
+                                      try {
+                                        await exportThreadAsPdf(
+                                          th,
+                                          '${user.prenom} ${user.nom}'.trim(),
+                                          lang,
+                                        );
+                                      } catch (_) {}
                                     } else if (action == 'delete') {
-                                      vm.deleteThread(th.id);
+                                      await vm.deleteThread(th.id);
                                     }
                                   },
                                   itemBuilder: (_) => [
@@ -762,7 +818,14 @@ class _ChatScreenState extends State<ChatScreen> {
                                       child: ListTile(
                                         title: Text(s, style: const TextStyle(fontSize: 13.5)),
                                         trailing: const Icon(Icons.arrow_forward_ios, size: 14),
-                                        onTap: () => vm.sendQuestion(s, lang: lang),
+                                        onTap: () {
+                                          if (!authVm.serverOnline) return;
+                                          vm.sendQuestion(
+                                            s,
+                                            lang: lang,
+                                            onNetworkFailure: () => authVm.setServerOnline(false),
+                                          );
+                                        },
                                       ),
                                     ),
                                   ),
@@ -793,9 +856,26 @@ class _ChatScreenState extends State<ChatScreen> {
                                               : const Color(0xFFE4E1D6),
                                         ),
                                       ),
-                                      child: SelectableText(
-                                        m.content,
-                                        style: const TextStyle(fontSize: 14.5, height: 1.4),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.end,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (m.imageBase64 != null && m.imageBase64!.isNotEmpty) ...[
+                                            ClipRRect(
+                                              borderRadius: BorderRadius.circular(10),
+                                              child: Image.memory(
+                                                base64Decode(m.imageBase64!),
+                                                height: 150,
+                                                fit: BoxFit.cover,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 8),
+                                          ],
+                                          SelectableText(
+                                            m.content,
+                                            style: const TextStyle(fontSize: 14.5, height: 1.4),
+                                          ),
+                                        ],
                                       ),
                                     ),
                                   );
@@ -895,6 +975,46 @@ class _ChatScreenState extends State<ChatScreen> {
                       padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
                       child: Column(
                         children: [
+                          if (_pendingPhotoBytes != null)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: Stack(
+                                  clipBehavior: Clip.none,
+                                  children: [
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(12),
+                                      child: Image.memory(
+                                        _pendingPhotoBytes!,
+                                        width: 68,
+                                        height: 68,
+                                        fit: BoxFit.cover,
+                                      ),
+                                    ),
+                                    Positioned(
+                                      top: -6,
+                                      right: -6,
+                                      child: GestureDetector(
+                                        onTap: () => setState(() {
+                                          _pendingPhotoBytes = null;
+                                          _pendingPhotoBase64 = null;
+                                        }),
+                                        child: Container(
+                                          width: 22,
+                                          height: 22,
+                                          decoration: const BoxDecoration(
+                                            color: Colors.black87,
+                                            shape: BoxShape.circle,
+                                          ),
+                                          child: const Icon(Icons.close, size: 14, color: Colors.white),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
                           Row(
                             children: [
                               Expanded(
@@ -913,6 +1033,12 @@ class _ChatScreenState extends State<ChatScreen> {
                               ),
                               const SizedBox(width: 6),
                               IconButton.outlined(
+                                tooltip: t.takePhoto,
+                                onPressed: (vm.loading || !authVm.serverOnline) ? null : _takePhoto,
+                                icon: const Icon(Icons.photo_camera_outlined),
+                              ),
+                              const SizedBox(width: 6),
+                              IconButton.outlined(
                                 tooltip: _isListening ? t.stopDictate : t.dictate,
                                 style: _isListening
                                     ? IconButton.styleFrom(
@@ -920,13 +1046,13 @@ class _ChatScreenState extends State<ChatScreen> {
                                         foregroundColor: Colors.redAccent,
                                       )
                                     : null,
-                                onPressed: vm.loading ? null : _toggleDictation,
+                                onPressed: (vm.loading || !authVm.serverOnline) ? null : _toggleDictation,
                                 icon: Icon(_isListening ? Icons.mic_off : Icons.mic),
                               ),
                               const SizedBox(width: 6),
                               IconButton.filled(
                                 style: IconButton.styleFrom(backgroundColor: AppTheme.emerald),
-                                onPressed: vm.loading ? null : _sendCurrentQuestion,
+                                onPressed: (vm.loading || !authVm.serverOnline) ? null : _sendCurrentQuestion,
                                 icon: const Icon(Icons.send, color: Colors.white),
                               ),
                             ],
