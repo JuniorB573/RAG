@@ -6,7 +6,7 @@ import '../../data/models/app_models.dart';
 import 'i18n.dart';
 
 String _pdfSafe(String text) {
-  final stripped = stripMarkdownForSpeech(text)
+  final stripped = stripMarkdownForDisplay(text)
       .replaceAll('’', "'")
       .replaceAll('‘', "'")
       .replaceAll('“', '"')

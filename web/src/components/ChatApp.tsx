@@ -269,7 +269,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
       return;
     }
     window.speechSynthesis.cancel();
-    const cleanText = stripMarkdownForSpeech(msg.content);
+    const cleanText = stripMarkdownForSpeech(msg.content, lang);
     if (!cleanText) return;
 
     const utterance = new SpeechSynthesisUtterance(cleanText);

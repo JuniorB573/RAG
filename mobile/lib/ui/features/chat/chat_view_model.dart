@@ -133,6 +133,7 @@ class ChatViewModel extends ChangeNotifier {
     String? imageBase64,
     String? imageMime,
     VoidCallback? onNetworkFailure,
+    VoidCallback? onAbortedRestore,
   }) async {
     final q = rawQuestion.trim();
     if ((q.isEmpty && (imageBase64 == null || imageBase64.isEmpty)) || _loading) return;
@@ -188,7 +189,16 @@ class ChatViewModel extends ChangeNotifier {
         );
       } else if (ev.type == 'cancelled') {
         aborted = true;
-        _messages = _messages.where((m) => m.id != assistantId).toList();
+        if (acc.isEmpty) {
+          _messages = _messages
+              .where((m) => m.id != assistantId && m.id != userMsg.id)
+              .toList();
+          if (_messages.isEmpty && historySnapshot.isEmpty) {
+            _activeThreadId = null;
+          }
+        } else {
+          _messages = _messages.where((m) => m.id != assistantId).toList();
+        }
       }
     }
 
@@ -196,8 +206,13 @@ class ChatViewModel extends ChangeNotifier {
     _statusMessage = null;
     if (aborted) {
       onNetworkFailure?.call();
+      if (acc.isEmpty) {
+        onAbortedRestore?.call();
+      }
     }
-    await _syncActiveThread(q);
+    if (_messages.isNotEmpty) {
+      await _syncActiveThread(q);
+    }
     notifyListeners();
   }
 

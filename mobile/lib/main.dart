@@ -43,8 +43,27 @@ class CodeNumBjApp extends StatefulWidget {
   State<CodeNumBjApp> createState() => _CodeNumBjAppState();
 }
 
-class _CodeNumBjAppState extends State<CodeNumBjApp> {
+class _CodeNumBjAppState extends State<CodeNumBjApp> with WidgetsBindingObserver {
   bool _isDark = true;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      widget.authViewModel.refreshServerStatus();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {

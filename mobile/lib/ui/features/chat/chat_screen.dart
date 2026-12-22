@@ -42,7 +42,6 @@ class _ChatScreenState extends State<ChatScreen> {
   final FlutterTts _tts = FlutterTts();
   final ImagePicker _picker = ImagePicker();
 
-  Timer? _connectivityTimer;
   bool _showLibrary = false;
   bool _profileMenuOpen = false;
   bool _langSubmenuOpen = false;
@@ -60,10 +59,6 @@ class _ChatScreenState extends State<ChatScreen> {
     widget.chatViewModel.initForUser(uid);
     _initVoice();
     widget.authViewModel.refreshServerStatus();
-    _connectivityTimer = Timer.periodic(
-      const Duration(seconds: 12),
-      (_) => widget.authViewModel.refreshServerStatus(),
-    );
   }
 
   Future<void> _initVoice() async {
@@ -77,13 +72,13 @@ class _ChatScreenState extends State<ChatScreen> {
       if (mounted) setState(() => _speakingMessageId = null);
     });
     try {
-      await _tts.setSpeechRate(0.5);
+      await _tts.setVolume(1.0);
+      await _tts.setSpeechRate(0.48);
     } catch (_) {}
   }
 
   @override
   void dispose() {
-    _connectivityTimer?.cancel();
     _speech.stop();
     _tts.stop();
     _inputCtrl.dispose();
@@ -169,11 +164,13 @@ class _ChatScreenState extends State<ChatScreen> {
       return;
     }
     await _tts.stop();
-    final clean = stripMarkdownForSpeech(msg.content);
+    final lang = widget.authViewModel.lang;
+    final clean = stripMarkdownForSpeech(msg.content, lang: lang);
     if (clean.isEmpty) return;
 
-    final lang = widget.authViewModel.lang;
     await _tts.setLanguage(lang == 'en' ? 'en-US' : 'fr-FR');
+    await _tts.setVolume(1.0);
+    await _tts.setSpeechRate(0.48);
     await _tts.setPitch(1.0);
     if (mounted) setState(() => _speakingMessageId = msg.id);
     await _tts.speak(clean);
@@ -371,6 +368,18 @@ class _ChatScreenState extends State<ChatScreen> {
       imageBase64: photoB64,
       imageMime: photoB64 != null ? 'image/jpeg' : null,
       onNetworkFailure: () => widget.authViewModel.setServerOnline(false),
+      onAbortedRestore: () {
+        if (!mounted) return;
+        if (raw.isNotEmpty && _inputCtrl.text.isEmpty) {
+          _inputCtrl.text = raw;
+        }
+        if (photoB64 != null && _pendingPhotoBase64 == null) {
+          setState(() {
+            _pendingPhotoBase64 = photoB64;
+            _pendingPhotoBytes = base64Decode(photoB64);
+          });
+        }
+      },
     );
   }
 
@@ -775,13 +784,19 @@ class _ChatScreenState extends State<ChatScreen> {
               ? LawLibraryView(
                   chatViewModel: vm,
                   lang: lang,
+                  canAsk: authVm.serverOnline,
                   onAskArticle: (law, art) {
+                    if (!authVm.serverOnline) return;
                     setState(() => _showLibrary = false);
                     vm.setLawFilter(law.id);
                     final prompt = lang == 'en'
                         ? 'Simply explain Article ${art.article} of ${law.badge} (${law.title}).'
                         : 'Explique-moi simplement l\'article ${art.article} de la ${law.badge} (${law.title}).';
-                    vm.sendQuestion(prompt, lang: lang);
+                    vm.sendQuestion(
+                      prompt,
+                      lang: lang,
+                      onNetworkFailure: () => authVm.setServerOnline(false),
+                    );
                   },
                 )
               : Column(
@@ -818,14 +833,16 @@ class _ChatScreenState extends State<ChatScreen> {
                                       child: ListTile(
                                         title: Text(s, style: const TextStyle(fontSize: 13.5)),
                                         trailing: const Icon(Icons.arrow_forward_ios, size: 14),
-                                        onTap: () {
-                                          if (!authVm.serverOnline) return;
-                                          vm.sendQuestion(
-                                            s,
-                                            lang: lang,
-                                            onNetworkFailure: () => authVm.setServerOnline(false),
-                                          );
-                                        },
+                                        enabled: authVm.serverOnline,
+                                        onTap: authVm.serverOnline
+                                            ? () {
+                                                vm.sendQuestion(
+                                                  s,
+                                                  lang: lang,
+                                                  onNetworkFailure: () => authVm.setServerOnline(false),
+                                                );
+                                              }
+                                            : null,
                                       ),
                                     ),
                                   ),
@@ -1020,10 +1037,11 @@ class _ChatScreenState extends State<ChatScreen> {
                               Expanded(
                                 child: TextField(
                                   controller: _inputCtrl,
+                                  enabled: authVm.serverOnline,
                                   textInputAction: TextInputAction.send,
-                                  onSubmitted: (_) => _sendCurrentQuestion(),
+                                  onSubmitted: authVm.serverOnline ? (_) => _sendCurrentQuestion() : null,
                                   decoration: InputDecoration(
-                                    hintText: t.inputHint,
+                                    hintText: authVm.serverOnline ? t.inputHint : t.offlineInputHint,
                                     contentPadding: const EdgeInsets.symmetric(
                                       horizontal: 14,
                                       vertical: 12,

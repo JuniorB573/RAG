@@ -60,11 +60,13 @@ class LawLibraryView extends StatefulWidget {
     super.key,
     required this.chatViewModel,
     required this.lang,
+    required this.canAsk,
     required this.onAskArticle,
   });
 
   final ChatViewModel chatViewModel;
   final String lang;
+  final bool canAsk;
   final void Function(LawInfo law, SourceItem article) onAskArticle;
 
   @override
@@ -123,10 +125,12 @@ class _LawLibraryViewState extends State<LawLibraryView> {
                   ),
                   FilledButton(
                     style: FilledButton.styleFrom(backgroundColor: AppTheme.emerald),
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      widget.onAskArticle(law, item);
-                    },
+                    onPressed: widget.canAsk
+                        ? () {
+                            Navigator.pop(ctx);
+                            widget.onAskArticle(law, item);
+                          }
+                        : null,
                     child: Text(t.explainBtn, style: const TextStyle(fontSize: 12)),
                   ),
                 ],

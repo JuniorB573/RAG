@@ -59,6 +59,9 @@ class AppStrings {
       : 'Posez votre question sur le droit du numérique ou le Code pénal du Bénin.';
   String get inputHint =>
       isEn ? 'Ask CodeNum BJ a question…' : 'Posez votre question à CodeNum BJ…';
+  String get offlineInputHint => isEn
+      ? 'Offline — connection required to send'
+      : 'Hors ligne — connexion requise pour envoyer';
   String get allLaws => isEn
       ? 'All laws (2017-20, 2020-35, Penal Code)'
       : 'Toutes les lois (2017-20, 2020-35, Code pénal)';
@@ -116,8 +119,8 @@ class AppStrings {
         ];
 }
 
-String stripMarkdownForSpeech(String md) {
-  var s = md
+String stripMarkdownForDisplay(String md) {
+  return md
       .replaceAll(RegExp(r'^#{1,6}\s+', multiLine: true), '')
       .replaceAllMapped(RegExp(r'\*\*([^*]+)\*\*'), (m) => m.group(1) ?? '')
       .replaceAllMapped(RegExp(r'\*([^*]+)\*'), (m) => m.group(1) ?? '')
@@ -125,10 +128,76 @@ String stripMarkdownForSpeech(String md) {
       .replaceAllMapped(RegExp(r'\[([^\]]+)\]\([^)]+\)'), (m) => m.group(1) ?? '')
       .replaceAllMapped(RegExp(r'\[([^\]]+)\]'), (m) => m.group(1) ?? '')
       .replaceAll(RegExp(r'^\s*[-*•]\s+', multiLine: true), '')
-      .replaceAll(RegExp(r'\bn°\s*', caseSensitive: false), 'numéro ');
-  // Regrouper les milliers (ex: 500 000 -> 500000) pour une lecture vocale fluide
-  s = s.replaceAllMapped(RegExp(r'(\d)[\s\u00a0]+(\d{3})\b'), (m) => '${m.group(1)}${m.group(2)}');
-  s = s.replaceAllMapped(RegExp(r'(\d)[\s\u00a0]+(\d{3})\b'), (m) => '${m.group(1)}${m.group(2)}');
-  s = s.replaceAll(RegExp(r'\bFCFA\b', caseSensitive: false), 'francs CFA');
+      .trim();
+}
+
+String stripMarkdownForSpeech(String md, {String lang = 'fr'}) {
+  final isEn = lang == 'en';
+  final lines = md
+      .replaceAll(RegExp(r'^#{1,6}\s+', multiLine: true), '')
+      .replaceAllMapped(RegExp(r'\*\*([^*]+)\*\*'), (m) => m.group(1) ?? '')
+      .replaceAllMapped(RegExp(r'\*([^*]+)\*'), (m) => m.group(1) ?? '')
+      .replaceAllMapped(RegExp(r'`([^`]+)`'), (m) => m.group(1) ?? '')
+      .replaceAllMapped(RegExp(r'\[([^\]]+)\]\([^)]+\)'), (m) => m.group(1) ?? '')
+      .replaceAllMapped(RegExp(r'\[([^\]]+)\]'), (m) => m.group(1) ?? '')
+      .replaceAll(RegExp(r'^\s*[-*•]\s+', multiLine: true), '')
+      .split('\n');
+
+  // Ajouter une pause naturelle en fin de ligne / titre si aucune ponctuation n'est présente
+  final joined = <String>[];
+  for (final raw in lines) {
+    final line = raw.trim();
+    if (line.isEmpty) continue;
+    final hasEndPunct = RegExp(r'[.!?:;,]$').hasMatch(line);
+    joined.add(hasEndPunct ? line : '$line.');
+  }
+  var s = joined.join(' ');
+
+  // Regrouper les milliers (ex: 1 500 000 -> 1500000) avant d'interpréter les unités
+  for (var i = 0; i < 3; i++) {
+    s = s.replaceAllMapped(
+      RegExp(r'(\d)[\s\u00a0\u202f\u2009]+(\d{3})\b'),
+      (m) => '${m.group(1)}${m.group(2)}',
+    );
+  }
+
+  // Montants en francs CFA / F CFA / F.CFA / F-CFA / Frs / F -> "franc" ou "francs" (jamais "f")
+  s = s.replaceAllMapped(
+    RegExp(r'(\d+)\s*(?:F[-.\s]*CFA|FCFA|francs?\s*CFA)\b', caseSensitive: false),
+    (m) {
+      final numStr = m.group(1) ?? '';
+      final isSingular = numStr == '1';
+      return isEn
+          ? '$numStr CFA ${isSingular ? 'franc' : 'francs'}'
+          : '$numStr ${isSingular ? 'franc CFA' : 'francs CFA'}';
+    },
+  );
+  s = s.replaceAllMapped(
+    RegExp(r'(\d+)\s*(?:Frs|F)(?=\s|[.,;:!?)]|$)', caseSensitive: false),
+    (m) {
+      final numStr = m.group(1) ?? '';
+      final isSingular = numStr == '1';
+      return '$numStr ${isSingular ? 'franc' : 'francs'}';
+    },
+  );
+  s = s.replaceAll(
+    RegExp(r'\b(?:F[-.\s]*CFA|FCFA)\b', caseSensitive: false),
+    isEn ? 'CFA francs' : 'francs CFA',
+  );
+
+  // Numéros de lois et abréviations juridiques pour une diction fluide
+  s = s.replaceAllMapped(
+    RegExp(r'\b((?:19|20)\d{2})-(\d{1,3})\b'),
+    (m) => '${m.group(1)} ${m.group(2)}',
+  );
+  s = s.replaceAll(RegExp(r'\bn°\s*', caseSensitive: false), isEn ? 'number ' : 'numéro ');
+  s = s.replaceAll(RegExp(r'\barts?\.\s*', caseSensitive: false), isEn ? 'Article ' : 'article ');
+  s = s.replaceAll(RegExp(r'\bal\.\s*', caseSensitive: false), isEn ? 'paragraph ' : 'alinéa ');
+  s = s.replaceAll(RegExp(r'\bcf\.\s*', caseSensitive: false), isEn ? 'see ' : 'confère ');
+  s = s.replaceAll('§', isEn ? 'section ' : 'paragraphe ');
+  s = s.replaceAll('%', isEn ? ' percent' : ' pour cent');
+  s = s.replaceAll(RegExp(r'\s*[—–]\s*'), ', ');
+  s = s.replaceAll(RegExp(r'\.\s*\.+'), '.');
+
   return s.replaceAll(RegExp(r'\s+'), ' ').trim();
 }

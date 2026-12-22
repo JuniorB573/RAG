@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../data/models/app_models.dart';
@@ -8,8 +11,12 @@ class AuthViewModel extends ChangeNotifier {
   AuthViewModel({required AuthRepository repository}) : _repository = repository;
 
   static const _langPrefKey = 'codenumbj_lang_v1';
+  static const _connectivityChannel = EventChannel('bj.codenum.codenum_bj/connectivity');
 
   final AuthRepository _repository;
+
+  StreamSubscription<dynamic>? _connectivitySub;
+  Timer? _healthTimer;
 
   AuthSession? _session;
   AuthSession? get session => _session;
@@ -43,11 +50,40 @@ class AuthViewModel extends ChangeNotifier {
           (_session!.user.lang == 'en' || _session!.user.lang == 'fr')) {
         _lang = _session!.user.lang;
       }
+      _startConnectivityWatch();
       _serverOnline = await _repository.checkServerOnline();
     } finally {
       _initializing = false;
       notifyListeners();
     }
+  }
+
+  void _startConnectivityWatch() {
+    if (_connectivitySub == null) {
+      try {
+        _connectivitySub = _connectivityChannel.receiveBroadcastStream().listen(
+          (event) {
+            if (event == false) {
+              setServerOnline(false);
+            } else if (event == true) {
+              refreshServerStatus();
+            }
+          },
+          onError: (_) {},
+        );
+      } catch (_) {}
+    }
+    _healthTimer ??= Timer.periodic(
+      const Duration(seconds: 8),
+      (_) => refreshServerStatus(),
+    );
+  }
+
+  @override
+  void dispose() {
+    _connectivitySub?.cancel();
+    _healthTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> setLang(String nextLang) async {
@@ -94,11 +130,13 @@ class AuthViewModel extends ChangeNotifier {
     notifyListeners();
     try {
       _session = await _repository.login(email: email, password: password);
+      _serverOnline = true;
       if (_session != null) {
         _lang = _session!.user.lang == 'en' ? 'en' : _lang;
       }
     } catch (e) {
       _error = e.toString().replaceFirst('Exception: ', '');
+      unawaited(refreshServerStatus());
     } finally {
       _loading = false;
       notifyListeners();
@@ -124,8 +162,10 @@ class AuthViewModel extends ChangeNotifier {
         dateNaissance: dateNaissance,
         lang: _lang,
       );
+      _serverOnline = true;
     } catch (e) {
       _error = e.toString().replaceFirst('Exception: ', '');
+      unawaited(refreshServerStatus());
     } finally {
       _loading = false;
       notifyListeners();
@@ -138,12 +178,14 @@ class AuthViewModel extends ChangeNotifier {
     notifyListeners();
     try {
       _session = await _repository.signInWithGoogle(lang: _lang);
+      _serverOnline = true;
       if (_session != null &&
           (_session!.user.lang == 'en' || _session!.user.lang == 'fr')) {
         _lang = _session!.user.lang;
       }
     } catch (e) {
       _error = e.toString().replaceFirst('Exception: ', '');
+      unawaited(refreshServerStatus());
     } finally {
       _loading = false;
       notifyListeners();
@@ -170,9 +212,11 @@ class AuthViewModel extends ChangeNotifier {
         dateNaissance: dateNaissance,
         lang: targetLang,
       );
+      _serverOnline = true;
       _lang = targetLang;
     } catch (e) {
       _error = e.toString().replaceFirst('Exception: ', '');
+      unawaited(refreshServerStatus());
     } finally {
       _loading = false;
       notifyListeners();

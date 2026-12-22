@@ -147,8 +147,9 @@ export function getT(lang: AppLang) {
   return TRANSLATIONS[lang] || TRANSLATIONS.fr;
 }
 
-export function stripMarkdownForSpeech(md: string): string {
-  return md
+export function stripMarkdownForSpeech(md: string, lang: AppLang = "fr"): string {
+  const isEn = lang === "en";
+  const lines = md
     .replace(/#{1,6}\s*/g, "")
     .replace(/\*\*([^*]+)\*\*/g, "$1")
     .replace(/\*([^*]+)\*/g, "$1")
@@ -156,12 +157,34 @@ export function stripMarkdownForSpeech(md: string): string {
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/\[([^\]]+)\]/g, "$1")
     .replace(/^\s*[-*•]\s+/gm, "")
-    .replace(/\bn°\s*/gi, "numéro ")
-    .replace(/(\d)[\s\u00a0]+(\d{3})\b/g, "$1$2")
-    .replace(/(\d)[\s\u00a0]+(\d{3})\b/g, "$1$2")
-    .replace(/\bFCFA\b/gi, "francs CFA")
-    .replace(/\n{2,}/g, ". ")
-    .replace(/\n/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => (/[.!?:;,]$/.test(line) ? line : `${line}.`));
+
+  let s = lines.join(" ");
+  for (let i = 0; i < 3; i += 1) {
+    s = s.replace(/(\d)[\s\u00a0\u202f\u2009]+(\d{3})\b/g, "$1$2");
+  }
+  s = s.replace(/(\d+)\s*(?:F[-.\s]*CFA|FCFA|francs?\s*CFA)\b/gi, (_, numStr: string) => {
+    const isSingular = numStr === "1";
+    return isEn
+      ? `${numStr} CFA ${isSingular ? "franc" : "francs"}`
+      : `${numStr} ${isSingular ? "franc CFA" : "francs CFA"}`;
+  });
+  s = s.replace(/(\d+)\s*(?:Frs|F)(?=\s|[.,;:!?)]|$)/gi, (_, numStr: string) => {
+    const isSingular = numStr === "1";
+    return `${numStr} ${isSingular ? "franc" : "francs"}`;
+  });
+  s = s.replace(/\b(?:F[-.\s]*CFA|FCFA)\b/gi, isEn ? "CFA francs" : "francs CFA");
+  s = s.replace(/\b((?:19|20)\d{2})-(\d{1,3})\b/g, "$1 $2");
+  s = s.replace(/\bn°\s*/gi, isEn ? "number " : "numéro ");
+  s = s.replace(/\barts?\.\s*/gi, isEn ? "Article " : "article ");
+  s = s.replace(/\bal\.\s*/gi, isEn ? "paragraph " : "alinéa ");
+  s = s.replace(/\bcf\.\s*/gi, isEn ? "see " : "confère ");
+  s = s.replace(/§/g, isEn ? "section " : "paragraphe ");
+  s = s.replace(/%/g, isEn ? " percent" : " pour cent");
+  s = s.replace(/\s*[—–]\s*/g, ", ");
+  s = s.replace(/\.\s*\.+/g, ".");
+  return s.replace(/\s+/g, " ").trim();
 }
