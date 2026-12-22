@@ -315,6 +315,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
                         <input
                           type="text"
                           required
+                          autoCapitalize="words"
                           value={nom}
                           onChange={(e) => setNom(e.target.value)}
                           placeholder="ADOGOUN"
@@ -327,6 +328,7 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
                       <input
                         type="text"
                         required
+                        autoCapitalize="words"
                         value={prenom}
                         onChange={(e) => setPrenom(e.target.value)}
                         placeholder="Déo Gracias"

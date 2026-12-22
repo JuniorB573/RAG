@@ -33,13 +33,17 @@ import {
   MoreHorizontal,
   Pin,
   Camera,
+  ImagePlus,
+  Share2,
+  Copy,
 } from "lucide-react";
 import { fetchFullArticle, fetchHealth, streamChat, updateProfile } from "@/lib/api";
 import { ConversationThread } from "@/lib/conversations";
 import { exportThreadAsPdf } from "@/lib/exportPdf";
-import { getT, stripMarkdownForSpeech } from "@/lib/i18n";
+import { getT, splitSpeechChunks, stripMarkdownForSpeech } from "@/lib/i18n";
 import { LAW_CATALOG, LawArticle, LawMetaInfo, loadAllLawArticles } from "@/lib/laws";
 import { saveSession, StoredSession } from "@/lib/offlineAuth";
+import { createShareLink, PENDING_FORK_KEY } from "@/lib/share";
 import { AppLang, ChatMessage, SourceItem } from "@/lib/types";
 import BirthDatePicker from "./BirthDatePicker";
 import BrandLogo from "./BrandLogo";
@@ -124,10 +128,21 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
     base64: string;
     mime: string;
   } | null>(null);
+  const [photoMenuOpen, setPhotoMenuOpen] = useState(false);
+  const [shareModal, setShareModal] = useState<{
+    title: string;
+    url: string;
+    copied: boolean;
+  } | null>(null);
+  const [sharingBusy, setSharingBusy] = useState(false);
 
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const chatTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const welcomeTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
+  const speechQueueIdRef = useRef<number>(0);
   const dictatingBaseRef = useRef<string>("");
   const endRef = useRef<HTMLDivElement | null>(null);
 
@@ -146,16 +161,40 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
         setProfileLang(savedLang);
       }
       const raw = localStorage.getItem(threadsKey);
+      let loadedThreads: ConversationThread[] = [];
       if (raw) {
-        const parsed = JSON.parse(raw) as ConversationThread[];
-        parsed.sort((a, b) => {
+        loadedThreads = JSON.parse(raw) as ConversationThread[];
+        loadedThreads.sort((a, b) => {
           const pa = a.pinned ? 1 : 0;
           const pb = b.pinned ? 1 : 0;
           if (pa !== pb) return pb - pa;
           return b.updatedAt - a.updatedAt;
         });
-        setThreads(parsed);
       }
+
+      const rawFork = localStorage.getItem(PENDING_FORK_KEY);
+      if (rawFork) {
+        localStorage.removeItem(PENDING_FORK_KEY);
+        const fork = JSON.parse(rawFork) as {
+          title?: string;
+          messages?: ConversationThread["messages"];
+        };
+        if (Array.isArray(fork.messages) && fork.messages.length > 0) {
+          const forkedId = `conv-${Date.now()}`;
+          const forkedThread: ConversationThread = {
+            id: forkedId,
+            title: (fork.title || "CodeNum BJ").slice(0, 80),
+            updatedAt: Date.now(),
+            messages: fork.messages,
+          };
+          loadedThreads = [forkedThread, ...loadedThreads];
+          localStorage.setItem(threadsKey, JSON.stringify(loadedThreads.slice(0, 30)));
+          setActiveThreadId(forkedId);
+          setMessages(fork.messages);
+          setActiveView("chat");
+        }
+      }
+      setThreads(loadedThreads);
     } catch {}
   }, [session.user.lang, threadsKey]);
 
@@ -164,7 +203,17 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   }, [darkMode]);
 
   useEffect(() => {
-    if (!profileMenuOpen && !threadMenuId) return;
+    const resize = (el: HTMLTextAreaElement | null) => {
+      if (!el) return;
+      el.style.height = "auto";
+      el.style.height = `${Math.min(el.scrollHeight, 168)}px`;
+    };
+    resize(chatTextareaRef.current);
+    resize(welcomeTextareaRef.current);
+  }, [input, messages.length, activeView]);
+
+  useEffect(() => {
+    if (!profileMenuOpen && !threadMenuId && !photoMenuOpen) return;
     const onDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       if (profileMenuOpen && profileMenuRef.current && !profileMenuRef.current.contains(target)) {
@@ -174,10 +223,13 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
       if (threadMenuId && !target?.closest("[data-thread-menu]")) {
         setThreadMenuId(null);
       }
+      if (photoMenuOpen && !target?.closest("[data-photo-menu]")) {
+        setPhotoMenuOpen(false);
+      }
     };
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
-  }, [profileMenuOpen, threadMenuId]);
+  }, [profileMenuOpen, threadMenuId, photoMenuOpen]);
 
   useEffect(() => {
     return () => {
@@ -253,10 +305,37 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   };
 
   const stopSpeech = () => {
+    speechQueueIdRef.current += 1;
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
     setSpeakingMessageId(null);
+  };
+
+  const stopDictationCleanly = () => {
+    const rec = recognitionRef.current;
+    if (rec) {
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+      try {
+        rec.stop();
+      } catch {}
+      recognitionRef.current = null;
+    }
+    dictatingBaseRef.current = "";
+    setIsListening(false);
+  };
+
+  const pickProfessionalVoice = (targetLang: AppLang) => {
+    const voices = window.speechSynthesis.getVoices();
+    const targetPrefix = targetLang === "en" ? "en" : "fr";
+    const candidates = voices.filter((v) => v.lang.toLowerCase().startsWith(targetPrefix));
+    if (candidates.length === 0) return null;
+    const preferred = candidates.find((v) =>
+      /(natural|neural|google|microsoft|denise|henri|hortense|julie|thomas|amelie|paul)/i.test(v.name)
+    );
+    return preferred || candidates[0];
   };
 
   const toggleSpeakMessage = (msg: ChatMessage) => {
@@ -268,31 +347,44 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
       stopSpeech();
       return;
     }
+    speechQueueIdRef.current += 1;
+    const runId = speechQueueIdRef.current;
     window.speechSynthesis.cancel();
+
     const cleanText = stripMarkdownForSpeech(msg.content, lang);
-    if (!cleanText) return;
+    const chunks = splitSpeechChunks(cleanText, 220);
+    if (chunks.length === 0) return;
 
-    const utterance = new SpeechSynthesisUtterance(cleanText);
-    const targetPrefix = lang === "en" ? "en" : "fr";
-    utterance.lang = lang === "en" ? "en-US" : "fr-FR";
-    const voices = window.speechSynthesis.getVoices();
-    const matched = voices.find((v) => v.lang.toLowerCase().startsWith(targetPrefix));
-    if (matched) utterance.voice = matched;
-    utterance.rate = 1.0;
-    utterance.onend = () => setSpeakingMessageId((curr) => (curr === msg.id ? null : curr));
-    utterance.onerror = () => setSpeakingMessageId((curr) => (curr === msg.id ? null : curr));
-
+    const voice = pickProfessionalVoice(lang);
     setVoiceError(null);
     setSpeakingMessageId(msg.id);
-    window.speechSynthesis.speak(utterance);
+
+    const speakAt = (idx: number) => {
+      if (speechQueueIdRef.current !== runId) return;
+      if (idx >= chunks.length) {
+        setSpeakingMessageId((curr) => (curr === msg.id ? null : curr));
+        return;
+      }
+      const utterance = new SpeechSynthesisUtterance(chunks[idx]);
+      utterance.lang = lang === "en" ? "en-US" : "fr-FR";
+      if (voice) utterance.voice = voice;
+      utterance.rate = 0.96;
+      utterance.pitch = 1.0;
+      utterance.onend = () => speakAt(idx + 1);
+      utterance.onerror = () => {
+        if (speechQueueIdRef.current === runId) {
+          setSpeakingMessageId((curr) => (curr === msg.id ? null : curr));
+        }
+      };
+      window.speechSynthesis.speak(utterance);
+    };
+
+    speakAt(0);
   };
 
   const toggleDictation = () => {
     if (isListening) {
-      try {
-        recognitionRef.current?.stop();
-      } catch {}
-      setIsListening(false);
+      stopDictationCleanly();
       return;
     }
 
@@ -315,19 +407,28 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
     dictatingBaseRef.current = input.trim();
 
     recognition.onresult = (ev: SpeechRecognitionEventLike) => {
+      if (recognitionRef.current !== recognition) return;
       let transcript = "";
       for (let i = 0; i < ev.results.length; i += 1) {
         transcript += ev.results[i][0].transcript;
       }
       const prefix = dictatingBaseRef.current ? `${dictatingBaseRef.current} ` : "";
-      setInput(`${prefix}${transcript}`.trimStart());
+      const combined = `${prefix}${transcript}`.trimStart();
+      const capitalized = combined ? combined.charAt(0).toUpperCase() + combined.slice(1) : "";
+      setInput(capitalized);
     };
 
     recognition.onerror = () => {
-      setIsListening(false);
+      if (recognitionRef.current === recognition) {
+        recognitionRef.current = null;
+        setIsListening(false);
+      }
     };
     recognition.onend = () => {
-      setIsListening(false);
+      if (recognitionRef.current === recognition) {
+        recognitionRef.current = null;
+        setIsListening(false);
+      }
     };
 
     recognitionRef.current = recognition;
@@ -473,6 +574,22 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
     reader.readAsDataURL(file);
   };
 
+  const handleShareConversation = async (title: string, msgs: ChatMessage[]) => {
+    if (msgs.length === 0 || sharingBusy) return;
+    setSharingBusy(true);
+    try {
+      const url = await createShareLink({
+        title,
+        lang,
+        author_name: `${session.user.prenom} ${session.user.nom}`.trim(),
+        messages: msgs,
+      });
+      setShareModal({ title, url, copied: false });
+    } finally {
+      setSharingBusy(false);
+    }
+  };
+
   const sendQuestion = async (rawQ?: string) => {
     const photo = rawQ ? null : pendingPhoto;
     const rawText = (rawQ ?? input).trim();
@@ -481,15 +598,11 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
     if (!isOnline || (typeof navigator !== "undefined" && !navigator.onLine)) {
       return;
     }
-    if (isListening) {
-      try {
-        recognitionRef.current?.stop();
-      } catch {}
-      setIsListening(false);
-    }
+    stopDictationCleanly();
     if (!rawQ) {
       setInput("");
       setPendingPhoto(null);
+      setPhotoMenuOpen(false);
     }
     setActiveView("chat");
 
@@ -795,6 +908,17 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                               type="button"
                               onClick={() => {
                                 setThreadMenuId(null);
+                                handleShareConversation(tItem.title, tItem.messages);
+                              }}
+                              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs hover:bg-current/10 transition"
+                            >
+                              <Share2 className="w-3.5 h-3.5 opacity-75" />
+                              <span>{t.shareChat}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setThreadMenuId(null);
                                 exportThreadAsPdf(
                                   tItem,
                                   `${session.user.prenom} ${session.user.nom}`.trim(),
@@ -978,6 +1102,18 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {activeView === "chat" && messages.length > 0 && (
+              <button
+                type="button"
+                onClick={() => handleShareConversation(activeThreadTitle, messages)}
+                disabled={sharingBusy}
+                title={t.shareChat}
+                className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-xl border border-current/15 opacity-80 hover:opacity-100 disabled:opacity-40 transition"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{t.shareChat}</span>
+              </button>
+            )}
             <button
               onClick={() => setDarkMode(!darkMode)}
               className="p-2 rounded-xl border border-current/15 opacity-75 hover:opacity-100 transition"
@@ -1053,9 +1189,14 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                       </div>
                     )}
                     <textarea
+                      ref={welcomeTextareaRef}
                       rows={2}
+                      autoCapitalize="sentences"
                       value={input}
-                      onChange={(e) => setInput(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setInput(val.length === 1 ? val.toUpperCase() : val);
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && !e.shiftKey) {
                           e.preventDefault();
@@ -1063,13 +1204,13 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                         }
                       }}
                       placeholder={t.inputPlaceholderWelcome}
-                      className="w-full bg-transparent px-2 py-1 text-sm sm:text-base resize-none focus:outline-none"
+                      className="w-full bg-transparent px-2 py-1 text-sm sm:text-base resize-none overflow-y-auto max-h-42 focus:outline-none leading-relaxed"
                     />
                     <div className="flex items-center justify-between gap-2 pt-1 min-w-0">
                       <select
                         value={lawFilter}
                         onChange={(e) => setLawFilter(e.target.value)}
-                        className="min-w-0 flex-1 max-w-[60%] truncate text-xs bg-transparent border border-current/15 rounded-xl px-2.5 py-1.5 opacity-80 focus:outline-none"
+                        className="min-w-0 flex-1 max-w-[58%] truncate text-xs bg-transparent border border-current/15 rounded-xl px-2.5 py-1.5 opacity-80 focus:outline-none"
                       >
                         <option value="" className="text-black">
                           {t.allLaws}
@@ -1082,15 +1223,49 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                       </select>
 
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => cameraInputRef.current?.click()}
-                          disabled={loading || !isOnline}
-                          title={t.takePhoto}
-                          className="w-9 h-9 rounded-xl border border-current/15 opacity-75 hover:opacity-100 disabled:opacity-35 flex items-center justify-center transition"
-                        >
-                          <Camera className="w-4 h-4" />
-                        </button>
+                        <div data-photo-menu="true" className="relative">
+                          <button
+                            type="button"
+                            onClick={() => setPhotoMenuOpen((v) => !v)}
+                            disabled={loading || !isOnline}
+                            title={t.takePhoto}
+                            className="w-9 h-9 rounded-xl border border-current/15 opacity-75 hover:opacity-100 disabled:opacity-35 flex items-center justify-center transition"
+                          >
+                            <Camera className="w-4 h-4" />
+                          </button>
+                          {photoMenuOpen && (
+                            <div
+                              className={`absolute right-0 bottom-full mb-2 w-48 rounded-2xl border shadow-xl p-1.5 z-50 ${
+                                darkMode
+                                  ? "bg-[#232320] border-[#383833] text-[#ECECEC]"
+                                  : "bg-white border-[#E4E1D6] text-[#1F1E1B]"
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPhotoMenuOpen(false);
+                                  cameraInputRef.current?.click();
+                                }}
+                                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs hover:bg-current/10 transition"
+                              >
+                                <Camera className="w-3.5 h-3.5 opacity-80" />
+                                <span>{t.takePhoto}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPhotoMenuOpen(false);
+                                  galleryInputRef.current?.click();
+                                }}
+                                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs hover:bg-current/10 transition"
+                              >
+                                <ImagePlus className="w-3.5 h-3.5 opacity-80" />
+                                <span>{t.importPhoto}</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
                         <button
                           type="button"
                           onClick={toggleDictation}
@@ -1275,59 +1450,108 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                         e.preventDefault();
                         sendQuestion();
                       }}
-                      className={`border rounded-2xl p-1.5 sm:p-2 flex items-center gap-1.5 sm:gap-2 min-w-0 ${inputBoxCls}`}
+                      className={`border rounded-2xl p-2 sm:p-2.5 flex flex-col gap-2 min-w-0 ${inputBoxCls}`}
                     >
-                      <input
-                        type="text"
+                      <textarea
+                        ref={chatTextareaRef}
+                        rows={1}
+                        autoCapitalize="sentences"
                         value={input}
-                        onChange={(e) => setInput(e.target.value)}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setInput(val.length === 1 ? val.toUpperCase() : val);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.shiftKey) {
+                            e.preventDefault();
+                            sendQuestion();
+                          }
+                        }}
                         placeholder={t.inputPlaceholderChat}
                         disabled={loading}
-                        className="min-w-0 flex-1 bg-transparent px-2.5 sm:px-3 py-2 text-sm focus:outline-none"
+                        className="w-full bg-transparent px-2 py-1 text-sm resize-none overflow-y-auto max-h-42 focus:outline-none leading-relaxed"
                       />
-                      <select
-                        value={lawFilter}
-                        onChange={(e) => setLawFilter(e.target.value)}
-                        className="hidden sm:block text-xs bg-transparent border border-current/15 rounded-xl px-2 py-2 opacity-75 focus:outline-none"
-                      >
-                        <option value="" className="text-black">
-                          {t.allLawsShort}
-                        </option>
-                        {LAW_CATALOG.map((l) => (
-                          <option key={l.id} value={l.id} className="text-black">
-                            {l.badge}
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <select
+                          value={lawFilter}
+                          onChange={(e) => setLawFilter(e.target.value)}
+                          className="min-w-0 flex-1 max-w-[58%] truncate text-xs bg-transparent border border-current/15 rounded-xl px-2 py-1.5 opacity-75 focus:outline-none"
+                        >
+                          <option value="" className="text-black">
+                            {t.allLawsShort}
                           </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => cameraInputRef.current?.click()}
-                        disabled={loading || !isOnline}
-                        title={t.takePhoto}
-                        className="p-2.5 rounded-xl border border-current/15 opacity-75 hover:opacity-100 disabled:opacity-35 transition"
-                      >
-                        <Camera className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={toggleDictation}
-                        disabled={loading || !isOnline}
-                        title={isListening ? t.stopDictate : t.dictate}
-                        className={`p-2.5 rounded-xl border transition disabled:opacity-35 ${
-                          isListening
-                            ? "bg-rose-500 text-white border-rose-500 animate-pulse"
-                            : "border-current/15 opacity-75 hover:opacity-100"
-                        }`}
-                      >
-                        {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={loading || !isOnline || (!input.trim() && !pendingPhoto)}
-                        className="p-2.5 rounded-xl bg-[#0B6E4F] hover:bg-emerald-700 disabled:opacity-40 text-white transition"
-                      >
-                        <Send className="w-4 h-4" />
-                      </button>
+                          {LAW_CATALOG.map((l) => (
+                            <option key={l.id} value={l.id} className="text-black">
+                              {l.badge}
+                            </option>
+                          ))}
+                        </select>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <div data-photo-menu="true" className="relative">
+                            <button
+                              type="button"
+                              onClick={() => setPhotoMenuOpen((v) => !v)}
+                              disabled={loading || !isOnline}
+                              title={t.takePhoto}
+                              className="p-2 rounded-xl border border-current/15 opacity-75 hover:opacity-100 disabled:opacity-35 transition"
+                            >
+                              <Camera className="w-4 h-4" />
+                            </button>
+                            {photoMenuOpen && (
+                              <div
+                                className={`absolute right-0 bottom-full mb-2 w-48 rounded-2xl border shadow-xl p-1.5 z-50 ${
+                                  darkMode
+                                    ? "bg-[#232320] border-[#383833] text-[#ECECEC]"
+                                    : "bg-white border-[#E4E1D6] text-[#1F1E1B]"
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPhotoMenuOpen(false);
+                                    cameraInputRef.current?.click();
+                                  }}
+                                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs hover:bg-current/10 transition"
+                                >
+                                  <Camera className="w-3.5 h-3.5 opacity-80" />
+                                  <span>{t.takePhoto}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPhotoMenuOpen(false);
+                                    galleryInputRef.current?.click();
+                                  }}
+                                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs hover:bg-current/10 transition"
+                                >
+                                  <ImagePlus className="w-3.5 h-3.5 opacity-80" />
+                                  <span>{t.importPhoto}</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={toggleDictation}
+                            disabled={loading || !isOnline}
+                            title={isListening ? t.stopDictate : t.dictate}
+                            className={`p-2 rounded-xl border transition disabled:opacity-35 ${
+                              isListening
+                                ? "bg-rose-500 text-white border-rose-500 animate-pulse"
+                                : "border-current/15 opacity-75 hover:opacity-100"
+                            }`}
+                          >
+                            {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={loading || !isOnline || (!input.trim() && !pendingPhoto)}
+                            className="p-2 rounded-xl bg-[#0B6E4F] hover:bg-emerald-700 disabled:opacity-40 text-white transition"
+                          >
+                            <Send className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
                     </form>
                     <p className="text-[11px] text-center opacity-50">{t.disclaimerFooter}</p>
                   </div>
@@ -1346,6 +1570,56 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
         onChange={handlePhotoCaptured}
         className="hidden"
       />
+      <input
+        ref={galleryInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handlePhotoCaptured}
+        className="hidden"
+      />
+
+      {shareModal && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+          <div className={`border rounded-2xl max-w-md w-full p-5 space-y-4 ${cardCls}`}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Share2 className="w-4 h-4 text-[#10B981] shrink-0" />
+                <h3 className="font-bold text-sm truncate">{t.shareModalTitle}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShareModal(null)}
+                className="opacity-65 hover:opacity-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs opacity-75 leading-relaxed">{t.shareModalDesc}</p>
+            <div className={`flex items-center gap-2 border rounded-xl p-1.5 ${inputBoxCls}`}>
+              <input
+                type="text"
+                readOnly
+                value={shareModal.url}
+                onFocus={(e) => e.currentTarget.select()}
+                className="min-w-0 flex-1 bg-transparent px-2 py-1 text-xs focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(shareModal.url);
+                    setShareModal((prev) => (prev ? { ...prev, copied: true } : null));
+                  } catch {}
+                }}
+                className="shrink-0 px-3 py-1.5 rounded-lg bg-[#0B6E4F] hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 transition"
+              >
+                {shareModal.copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{shareModal.copied ? t.linkCopied : t.copyLink}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {articleModal && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">

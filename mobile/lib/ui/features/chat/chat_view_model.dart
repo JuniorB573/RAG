@@ -228,4 +228,17 @@ class ChatViewModel extends ChangeNotifier {
 
   Future<List<SourceItem>> getArticlesForLaw(String loi) =>
       _repository.getArticlesForLaw(loi);
+
+  Future<String> createShareLink({
+    required String title,
+    required String lang,
+    required String authorName,
+    required List<ChatMessage> messages,
+  }) =>
+      _repository.createShareLink(
+        title: title,
+        lang: lang,
+        authorName: authorName,
+        messages: messages,
+      );
 }

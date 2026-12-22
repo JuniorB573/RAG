@@ -1,7 +1,9 @@
 """Package rag_engine pour l'assistant juridique sur les lois numériques du Bénin."""
 
 from .auth import (
+    create_shared_conversation,
     ensure_user_from_token,
+    get_shared_conversation,
     get_user_by_id,
     login_or_register_google,
     login_user,
@@ -94,6 +96,7 @@ __all__ = [
     "chunk_by_article",
     "chunk_fixed",
     "contextualize_question",
+    "create_shared_conversation",
     "dense_search",
     "direct_article_search",
     "ensure_user_from_token",
@@ -105,6 +108,7 @@ __all__ = [
     "get_cross_encoder",
     "get_embedder",
     "get_runtime_status",
+    "get_shared_conversation",
     "get_user_by_id",
     "is_followup_question",
     "list_models",

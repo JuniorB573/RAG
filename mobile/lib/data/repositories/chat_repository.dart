@@ -132,4 +132,17 @@ class ChatRepository {
     } catch (_) {}
     return _offlineRag.getArticle(loi, article);
   }
+
+  Future<String> createShareLink({
+    required String title,
+    required String lang,
+    required String authorName,
+    required List<ChatMessage> messages,
+  }) =>
+      _api.createShareLink(
+        title: title,
+        lang: lang,
+        authorName: authorName,
+        messages: messages,
+      );
 }

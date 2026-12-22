@@ -227,6 +227,7 @@ class _LawLibraryViewState extends State<LawLibraryView> {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
           child: TextField(
+            textCapitalization: TextCapitalization.sentences,
             onChanged: (v) => setState(() => _query = v),
             decoration: InputDecoration(
               hintText: t.searchHint(law.badge),

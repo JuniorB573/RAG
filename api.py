@@ -25,10 +25,12 @@ from rag_engine import (  # noqa: E402
     DISCLAIMER,
     Index,
     answer,
+    create_shared_conversation,
     ensure_user_from_token,
     get_cross_encoder,
     get_embedder,
     get_runtime_status,
+    get_shared_conversation,
     login_or_register_google,
     login_user,
     register_user,
@@ -112,6 +114,22 @@ class ChatRequest(BaseModel):
     image_base64: str | None = Field(default=None, max_length=4_500_000)
     image_mime: str | None = Field(default=None, max_length=64)
     history: list[HistoryTurn] = Field(default_factory=list)
+
+
+class ShareMessageInput(BaseModel):
+    id: str | None = None
+    role: str = Field(..., pattern="^(user|assistant)$")
+    content: str = ""
+    imageDataUrl: str | None = None
+    sources: list[dict] = Field(default_factory=list)
+    refused: bool | None = None
+
+
+class ShareCreateRequest(BaseModel):
+    title: str = Field(default="CodeNum BJ", max_length=160)
+    lang: str = Field(default="fr", pattern="^(fr|en)$")
+    author_name: str = Field(default="", max_length=100)
+    messages: list[ShareMessageInput] = Field(..., min_length=1)
 
 
 def _get_index() -> Index:
@@ -217,6 +235,27 @@ def auth_update_profile(req: ProfileUpdateRequest, user: dict = Depends(_require
         return {"user": updated}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/share")
+def share_create(req: ShareCreateRequest):
+    try:
+        return create_shared_conversation(
+            title=req.title,
+            messages=[m.model_dump(exclude_none=True) for m in req.messages],
+            lang=req.lang,
+            author_name=req.author_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/share/{share_id}")
+def share_get(share_id: str):
+    shared = get_shared_conversation(share_id)
+    if not shared:
+        raise HTTPException(status_code=404, detail="Discussion partagée introuvable.")
+    return shared
 
 
 @app.get("/api/articles/{loi}/{article}")

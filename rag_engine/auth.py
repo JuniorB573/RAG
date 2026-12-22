@@ -128,6 +128,18 @@ def _conn(db_path: Path | None = None) -> sqlite3.Connection:
     cols = {r["name"] for r in con.execute("PRAGMA table_info(users)").fetchall()}
     if "lang" not in cols:
         con.execute("ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT 'fr'")
+    con.execute(
+        """
+        CREATE TABLE IF NOT EXISTS shared_conversations (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            lang TEXT NOT NULL DEFAULT 'fr',
+            author_name TEXT NOT NULL DEFAULT '',
+            messages_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
     return con
 
 
@@ -326,3 +338,85 @@ def update_user_profile(
     if not row:
         raise ValueError("Utilisateur introuvable.")
     return _row_to_user(row)
+
+
+def create_shared_conversation(
+    title: str,
+    messages: list[dict],
+    lang: str = "fr",
+    author_name: str = "",
+    db_path: Path | None = None,
+) -> dict:
+    clean_msgs = []
+    for m in messages[:80]:
+        role = m.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        content = str(m.get("content") or "").strip()
+        if not content and not m.get("imageDataUrl"):
+            continue
+        item: dict = {
+            "id": str(m.get("id") or secrets.token_hex(6)),
+            "role": role,
+            "content": content[:20_000],
+        }
+        img = m.get("imageDataUrl")
+        if isinstance(img, str) and img.startswith("data:image/") and len(img) <= 600_000:
+            item["imageDataUrl"] = img
+        sources = m.get("sources")
+        if isinstance(sources, list) and sources:
+            item["sources"] = sources[:12]
+        if m.get("refused") is True:
+            item["refused"] = True
+        clean_msgs.append(item)
+    if not clean_msgs:
+        raise ValueError("La discussion ne contient aucun message à partager.")
+
+    share_id = secrets.token_urlsafe(9)
+    clean_title = (title or "CodeNum BJ").strip()[:120] or "CodeNum BJ"
+    lang_clean = _normalize_lang(lang)
+    author_clean = (author_name or "").strip()[:80]
+    created_at = datetime.now(timezone.utc).isoformat()
+    payload_json = json.dumps(clean_msgs, ensure_ascii=False)
+
+    with _conn(db_path) as con:
+        con.execute(
+            """
+            INSERT INTO shared_conversations (id, title, lang, author_name, messages_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (share_id, clean_title, lang_clean, author_clean, payload_json, created_at),
+        )
+    return {
+        "share_id": share_id,
+        "title": clean_title,
+        "lang": lang_clean,
+        "author_name": author_clean,
+        "messages": clean_msgs,
+        "created_at": created_at,
+    }
+
+
+def get_shared_conversation(share_id: str, db_path: Path | None = None) -> dict | None:
+    clean_id = (share_id or "").strip()
+    if not clean_id:
+        return None
+    with _conn(db_path) as con:
+        row = con.execute(
+            "SELECT * FROM shared_conversations WHERE id = ?",
+            (clean_id,),
+        ).fetchone()
+    if not row:
+        return None
+    try:
+        messages = json.loads(row["messages_json"])
+    except Exception:
+        messages = []
+    return {
+        "share_id": row["id"],
+        "title": row["title"],
+        "lang": _normalize_lang(row["lang"]),
+        "author_name": row["author_name"],
+        "messages": messages,
+        "created_at": row["created_at"],
+    }

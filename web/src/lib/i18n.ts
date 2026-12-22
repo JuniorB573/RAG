@@ -31,6 +31,18 @@ export const TRANSLATIONS = {
     deleteChat: "Supprimer",
     rename: "Renommer",
     renamePlaceholder: "Nom de la discussion",
+    shareChat: "Partager",
+    shareModalTitle: "Partager la discussion",
+    shareModalDesc:
+      "Ce lien donne un accès en lecture seule. Le destinataire pourra lire l'échange ou créer sa propre copie pour continuer la discussion.",
+    shareReadOnlyBadge: "Discussion partagée · Lecture seule",
+    shareContinueBtn: "Continuer cette discussion",
+    copyLink: "Copier le lien",
+    linkCopied: "Lien copié !",
+    shareEmptyErr: "Aucun message à partager dans cette discussion.",
+    shareNotFound: "Discussion partagée introuvable ou lien invalide.",
+    shareLoading: "Chargement de la discussion partagée…",
+    sharedBy: "Partagé par",
     exportChat: "Exporter en PDF",
     myProfile: "Mon profil",
     logout: "Se déconnecter",
@@ -49,6 +61,7 @@ export const TRANSLATIONS = {
     dictate: "Dicter la question",
     stopDictate: "Arrêter la dictée",
     takePhoto: "Prendre une photo",
+    importPhoto: "Importer une photo",
     removePhoto: "Retirer la photo",
     photoDefaultPrompt: "Analyse cette photo selon le droit du numérique et le Code pénal du Bénin.",
     voiceUnsupported: "Dictée vocale non supportée par ce navigateur.",
@@ -101,6 +114,18 @@ export const TRANSLATIONS = {
     deleteChat: "Delete",
     rename: "Rename",
     renamePlaceholder: "Chat title",
+    shareChat: "Share",
+    shareModalTitle: "Share conversation",
+    shareModalDesc:
+      "This link grants read-only access. Recipients can read the conversation or fork a copy to continue chatting.",
+    shareReadOnlyBadge: "Shared chat · Read-only",
+    shareContinueBtn: "Continue this chat",
+    copyLink: "Copy link",
+    linkCopied: "Link copied!",
+    shareEmptyErr: "No messages to share in this conversation.",
+    shareNotFound: "Shared conversation not found or invalid link.",
+    shareLoading: "Loading shared conversation…",
+    sharedBy: "Shared by",
     exportChat: "Export PDF",
     myProfile: "My profile",
     logout: "Sign out",
@@ -119,6 +144,7 @@ export const TRANSLATIONS = {
     dictate: "Voice input",
     stopDictate: "Stop listening",
     takePhoto: "Take photo",
+    importPhoto: "Import photo",
     removePhoto: "Remove photo",
     photoDefaultPrompt: "Analyze this photo under Benin digital law and the Penal Code.",
     voiceUnsupported: "Voice dictation is not supported by this browser.",
@@ -147,16 +173,21 @@ export function getT(lang: AppLang) {
   return TRANSLATIONS[lang] || TRANSLATIONS.fr;
 }
 
+const NUM_WORD_PATTERN =
+  "(?:z[eé]ro|un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|treize|quatorze|quinze|seize|vingt|trente|quarante|cinquante|soixante|cent|cents|mille|millions?|milliards?|premier|premi[eè]re|second|seconde|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|hundred|thousands?|millions?|billions?)";
+
 export function stripMarkdownForSpeech(md: string, lang: AppLang = "fr"): string {
   const isEn = lang === "en";
   const lines = md
     .replace(/#{1,6}\s*/g, "")
+    .replace(/https?:\/\/\S+/g, "")
     .replace(/\*\*([^*]+)\*\*/g, "$1")
     .replace(/\*([^*]+)\*/g, "$1")
     .replace(/`([^`]+)`/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/\[([^\]]+)\]/g, "$1")
-    .replace(/^\s*[-*•]\s+/gm, "")
+    .replace(/^\s*\|.*\|\s*$/gm, "")
+    .replace(/^\s*[-*•]+\s+/gm, "")
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean)
@@ -166,25 +197,73 @@ export function stripMarkdownForSpeech(md: string, lang: AppLang = "fr"): string
   for (let i = 0; i < 3; i += 1) {
     s = s.replace(/(\d)[\s\u00a0\u202f\u2009]+(\d{3})\b/g, "$1$2");
   }
+  s = s.replace(/\b(\d{1,3}(?:\.\d{3})+)\b/g, (m) => m.replace(/\./g, ""));
+
+  // Eviter la répétition des montants en lettres suivis du chiffre entre parenthèses
+  s = s.replace(
+    new RegExp(`(${NUM_WORD_PATTERN})\\s*\\(\\s*\\d+(?:[.,]\\d+)?\\s*\\)`, "gi"),
+    "$1"
+  );
+  s = s.replace(
+    new RegExp(`(\\d+)\\s*\\(\\s*(?:${NUM_WORD_PATTERN}|[\\s-])+\\)`, "gi"),
+    "$1"
+  );
+
   s = s.replace(/(\d+)\s*(?:F[-.\s]*CFA|FCFA|francs?\s*CFA)\b/gi, (_, numStr: string) => {
     const isSingular = numStr === "1";
     return isEn
       ? `${numStr} CFA ${isSingular ? "franc" : "francs"}`
       : `${numStr} ${isSingular ? "franc CFA" : "francs CFA"}`;
   });
+  s = s.replace(
+    new RegExp(`(${NUM_WORD_PATTERN})\\s+(?:F[-.\\s]*CFA|FCFA|F\\.?)(?=\\s|[.,;:!?)]|$)`, "gi"),
+    (_, w: string) => `${w} ${isEn ? "CFA francs" : "francs CFA"}`
+  );
   s = s.replace(/(\d+)\s*(?:Frs|F)(?=\s|[.,;:!?)]|$)/gi, (_, numStr: string) => {
     const isSingular = numStr === "1";
     return `${numStr} ${isSingular ? "franc" : "francs"}`;
   });
   s = s.replace(/\b(?:F[-.\s]*CFA|FCFA)\b/gi, isEn ? "CFA francs" : "francs CFA");
+  s = s.replace(/\bBJ\b/g, "B J");
   s = s.replace(/\b((?:19|20)\d{2})-(\d{1,3})\b/g, "$1 $2");
   s = s.replace(/\bn°\s*/gi, isEn ? "number " : "numéro ");
   s = s.replace(/\barts?\.\s*/gi, isEn ? "Article " : "article ");
   s = s.replace(/\bal\.\s*/gi, isEn ? "paragraph " : "alinéa ");
+  s = s.replace(/\bchap\.\s*/gi, isEn ? "chapter " : "chapitre ");
+  s = s.replace(/\bsect\.\s*/gi, isEn ? "section " : "section ");
   s = s.replace(/\bcf\.\s*/gi, isEn ? "see " : "confère ");
+  s = s.replace(/\bex\.\s*/gi, isEn ? "example " : "exemple ");
+  s = s.replace(/\betc\./gi, "et cætera");
+  s = s.replace(/\bM\.\s*/g, "Monsieur ");
+  s = s.replace(/\bMme\.?\s*/g, "Madame ");
+  s = s.replace(/\bMe\.?\s+/g, "Maître ");
   s = s.replace(/§/g, isEn ? "section " : "paragraphe ");
   s = s.replace(/%/g, isEn ? " percent" : " pour cent");
+  s = s.replace(/\bet\/ou\b/gi, isEn ? "and or" : "et ou");
   s = s.replace(/\s*[—–]\s*/g, ", ");
+  s = s.replace(/\s+/g, " ");
   s = s.replace(/\.\s*\.+/g, ".");
-  return s.replace(/\s+/g, " ").trim();
+  return s.trim();
+}
+
+export function splitSpeechChunks(text: string, maxLen = 220): string[] {
+  const clean = text.trim();
+  if (!clean) return [];
+  const sentences = clean.split(/(?<=[.!?;])\s+/);
+  const chunks: string[] = [];
+  let current = "";
+  for (const sent of sentences) {
+    const s = sent.trim();
+    if (!s) continue;
+    if (!current) {
+      current = s;
+    } else if (current.length + 1 + s.length <= maxLen) {
+      current = `${current} ${s}`;
+    } else {
+      chunks.push(current);
+      current = s;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
 }

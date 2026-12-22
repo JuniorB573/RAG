@@ -151,6 +151,7 @@ class _AuthScreenState extends State<AuthScreen> {
                                   Expanded(
                                     child: TextFormField(
                                       controller: _nomCtrl,
+                                      textCapitalization: TextCapitalization.words,
                                       decoration: InputDecoration(
                                         labelText: t.lastName,
                                         prefixIcon: const Icon(Icons.person_outline),
@@ -163,6 +164,7 @@ class _AuthScreenState extends State<AuthScreen> {
                                   Expanded(
                                     child: TextFormField(
                                       controller: _prenomCtrl,
+                                      textCapitalization: TextCapitalization.words,
                                       decoration: InputDecoration(labelText: t.firstName),
                                       validator: (v) =>
                                           (v == null || v.trim().isEmpty) ? t.requiredField : null,

@@ -181,3 +181,47 @@ export async function fetchFullArticle(loi: string, article: string) {
   if (!resp.ok) throw new Error("Article introuvable.");
   return (await resp.json()) as { loi: string; article: string; ctx: string; text: string };
 }
+
+export interface SharedConversationData {
+  share_id: string;
+  title: string;
+  lang: AppLang;
+  author_name: string;
+  created_at: string;
+  messages: Array<{
+    id: string;
+    role: "user" | "assistant";
+    content: string;
+    imageDataUrl?: string;
+    sources?: SourceItem[];
+    refused?: boolean;
+  }>;
+}
+
+export async function createRemoteShare(payload: {
+  title: string;
+  lang: AppLang;
+  author_name: string;
+  messages: SharedConversationData["messages"];
+}): Promise<SharedConversationData> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 5000);
+  try {
+    const resp = await fetch(`${getApiUrl()}/api/share`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: ctrl.signal,
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) throw new Error("Share failed");
+    return (await resp.json()) as SharedConversationData;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function fetchSharedConversation(shareId: string): Promise<SharedConversationData> {
+  const resp = await fetch(`${getApiUrl()}/api/share/${encodeURIComponent(shareId)}`);
+  if (!resp.ok) throw new Error("Discussion introuvable.");
+  return (await resp.json()) as SharedConversationData;
+}

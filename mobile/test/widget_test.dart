@@ -103,16 +103,20 @@ void main() {
     expect(chatVm.activeThreadId, isNull);
   });
 
-  test('stripMarkdownForSpeech formats francs and legal abbreviations professionally', () {
+  test('stripMarkdownForSpeech formats francs and removes parenthetical number repetition', () {
     final fr = stripMarkdownForSpeech(
-      '### Sanction\nLoi n° 2017-20, Art. 610 : amende de 500 000 F à 1 000 000 F CFA et 1 F.',
+      '### Sanction\nLoi n° 2017-20, Art. 610 : amende de cinq cent mille (500 000) francs CFA à un million (1 000 000) F CFA et trois (3) ans, ou 250 000 F et 1 F.',
       lang: 'fr',
     );
     expect(fr, contains('numéro 2017 20'));
     expect(fr, contains('article 610'));
-    expect(fr, contains('500000 francs'));
-    expect(fr, contains('1000000 francs CFA'));
+    expect(fr, contains('cinq cent mille francs CFA'));
+    expect(fr, contains('un million francs CFA'));
+    expect(fr, contains('trois ans'));
+    expect(fr, contains('250000 francs'));
     expect(fr, contains('1 franc.'));
+    expect(fr.contains('(500000)'), isFalse);
+    expect(fr.contains('(3)'), isFalse);
     expect(fr.contains(RegExp(r'\bF\b', caseSensitive: false)), isFalse);
 
     final en = stripMarkdownForSpeech(

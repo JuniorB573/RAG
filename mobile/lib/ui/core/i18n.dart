@@ -82,7 +82,17 @@ class AppStrings {
   String get stopListen => isEn ? 'Stop' : 'Arrêter';
   String get dictate => isEn ? 'Voice dictation' : 'Dictée vocale';
   String get stopDictate => isEn ? 'Stop dictation' : 'Arrêter la dictée';
-  String get takePhoto => isEn ? 'Take photo' : 'Prendre une photo';
+String get shareChat => isEn ? 'Share' : 'Partager';
+  String get shareTitle => isEn ? 'Share conversation' : 'Partager la discussion';
+  String get shareDesc => isEn
+      ? 'Recipients can read this conversation in read-only mode or create a copy to continue.'
+      : 'Le destinataire pourra lire cette discussion en lecture seule ou en créer une copie pour la continuer.';
+  String get copyLink => isEn ? 'Copy link' : 'Copier le lien';
+  String get linkCopied => isEn ? 'Link copied!' : 'Lien copié !';
+  String get shareVia => isEn ? 'Share via…' : 'Partager via…';
+  String get photoSourceTitle => isEn ? 'Add a photo' : 'Ajouter une photo';
+  String get takePhoto => isEn ? 'Take a photo' : 'Prendre une photo';
+  String get importPhoto => isEn ? 'Import a photo' : 'Importer une photo';
   String get removePhoto => isEn ? 'Remove photo' : 'Retirer la photo';
   String get photoDefaultPrompt => isEn
       ? 'Analyze this photo under Benin digital law and the Penal Code.'
@@ -131,19 +141,23 @@ String stripMarkdownForDisplay(String md) {
       .trim();
 }
 
+const _numWordPattern =
+    r'(?:z[eé]ro|un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|treize|quatorze|quinze|seize|vingt|trente|quarante|cinquante|soixante|cent|cents|mille|millions?|milliards?|premier|premi[eè]re|second|seconde|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|hundred|thousands?|millions?|billions?)';
+
 String stripMarkdownForSpeech(String md, {String lang = 'fr'}) {
   final isEn = lang == 'en';
   final lines = md
       .replaceAll(RegExp(r'^#{1,6}\s+', multiLine: true), '')
+      .replaceAll(RegExp(r'https?://\S+'), '')
       .replaceAllMapped(RegExp(r'\*\*([^*]+)\*\*'), (m) => m.group(1) ?? '')
       .replaceAllMapped(RegExp(r'\*([^*]+)\*'), (m) => m.group(1) ?? '')
       .replaceAllMapped(RegExp(r'`([^`]+)`'), (m) => m.group(1) ?? '')
       .replaceAllMapped(RegExp(r'\[([^\]]+)\]\([^)]+\)'), (m) => m.group(1) ?? '')
       .replaceAllMapped(RegExp(r'\[([^\]]+)\]'), (m) => m.group(1) ?? '')
-      .replaceAll(RegExp(r'^\s*[-*•]\s+', multiLine: true), '')
+      .replaceAll(RegExp(r'^\s*\|.*\|\s*$', multiLine: true), '')
+      .replaceAll(RegExp(r'^\s*[-*•]+\s+', multiLine: true), '')
       .split('\n');
 
-  // Ajouter une pause naturelle en fin de ligne / titre si aucune ponctuation n'est présente
   final joined = <String>[];
   for (final raw in lines) {
     final line = raw.trim();
@@ -153,15 +167,32 @@ String stripMarkdownForSpeech(String md, {String lang = 'fr'}) {
   }
   var s = joined.join(' ');
 
-  // Regrouper les milliers (ex: 1 500 000 -> 1500000) avant d'interpréter les unités
+  // Regrouper les milliers (ex: 1 500 000 ou 1.500.000 -> 1500000)
   for (var i = 0; i < 3; i++) {
     s = s.replaceAllMapped(
       RegExp(r'(\d)[\s\u00a0\u202f\u2009]+(\d{3})\b'),
       (m) => '${m.group(1)}${m.group(2)}',
     );
   }
+  s = s.replaceAllMapped(
+    RegExp(r'\b(\d{1,3}(?:\.\d{3})+)\b'),
+    (m) => (m.group(1) ?? '').replaceAll('.', ''),
+  );
 
-  // Montants en francs CFA / F CFA / F.CFA / F-CFA / Frs / F -> "franc" ou "francs" (jamais "f")
+  // Supprimer les doublons entre lettres et chiffres entre parenthèses :
+  // ex: "cinq cent mille (500000) francs CFA" -> "cinq cent mille francs CFA"
+  // ex: "trois (3) ans" -> "trois ans"
+  s = s.replaceAllMapped(
+    RegExp('($_numWordPattern)\\s*\\(\\s*\\d+(?:[.,]\\d+)?\\s*\\)', caseSensitive: false),
+    (m) => m.group(1) ?? '',
+  );
+  // Cas inverse : "500000 (cinq cent mille)" -> "500000"
+  s = s.replaceAllMapped(
+    RegExp('(\\d+)\\s*\\(\\s*(?:$_numWordPattern|[\\s-])+\\)', caseSensitive: false),
+    (m) => m.group(1) ?? '',
+  );
+
+  // Montants en francs CFA / F CFA / F.CFA / Frs / F -> "franc" ou "francs" (jamais "f")
   s = s.replaceAllMapped(
     RegExp(r'(\d+)\s*(?:F[-.\s]*CFA|FCFA|francs?\s*CFA)\b', caseSensitive: false),
     (m) {
@@ -171,6 +202,10 @@ String stripMarkdownForSpeech(String md, {String lang = 'fr'}) {
           ? '$numStr CFA ${isSingular ? 'franc' : 'francs'}'
           : '$numStr ${isSingular ? 'franc CFA' : 'francs CFA'}';
     },
+  );
+  s = s.replaceAllMapped(
+    RegExp('($_numWordPattern)\\s+(?:F[-.\\s]*CFA|FCFA|F\\.?)(?=\\s|[.,;:!?)]|\$)', caseSensitive: false),
+    (m) => '${m.group(1)} ${isEn ? 'CFA francs' : 'francs CFA'}',
   );
   s = s.replaceAllMapped(
     RegExp(r'(\d+)\s*(?:Frs|F)(?=\s|[.,;:!?)]|$)', caseSensitive: false),
@@ -185,7 +220,8 @@ String stripMarkdownForSpeech(String md, {String lang = 'fr'}) {
     isEn ? 'CFA francs' : 'francs CFA',
   );
 
-  // Numéros de lois et abréviations juridiques pour une diction fluide
+  // Sigles & abréviations juridiques pour une diction professionnelle
+  s = s.replaceAll(RegExp(r'\bBJ\b'), 'B J');
   s = s.replaceAllMapped(
     RegExp(r'\b((?:19|20)\d{2})-(\d{1,3})\b'),
     (m) => '${m.group(1)} ${m.group(2)}',
@@ -193,11 +229,42 @@ String stripMarkdownForSpeech(String md, {String lang = 'fr'}) {
   s = s.replaceAll(RegExp(r'\bn°\s*', caseSensitive: false), isEn ? 'number ' : 'numéro ');
   s = s.replaceAll(RegExp(r'\barts?\.\s*', caseSensitive: false), isEn ? 'Article ' : 'article ');
   s = s.replaceAll(RegExp(r'\bal\.\s*', caseSensitive: false), isEn ? 'paragraph ' : 'alinéa ');
+  s = s.replaceAll(RegExp(r'\bchap\.\s*', caseSensitive: false), isEn ? 'chapter ' : 'chapitre ');
+  s = s.replaceAll(RegExp(r'\bsect\.\s*', caseSensitive: false), isEn ? 'section ' : 'section ');
   s = s.replaceAll(RegExp(r'\bcf\.\s*', caseSensitive: false), isEn ? 'see ' : 'confère ');
+  s = s.replaceAll(RegExp(r'\bex\.\s*', caseSensitive: false), isEn ? 'example ' : 'exemple ');
+  s = s.replaceAll(RegExp(r'\betc\.', caseSensitive: false), 'et cætera');
+  s = s.replaceAll(RegExp(r'\bM\.\s*'), 'Monsieur ');
+  s = s.replaceAll(RegExp(r'\bMme\.?\s*'), 'Madame ');
+  s = s.replaceAll(RegExp(r'\bMe\.?\s+'), 'Maître ');
   s = s.replaceAll('§', isEn ? 'section ' : 'paragraphe ');
   s = s.replaceAll('%', isEn ? ' percent' : ' pour cent');
+  s = s.replaceAll(RegExp(r'\bet/ou\b', caseSensitive: false), isEn ? 'and or' : 'et ou');
   s = s.replaceAll(RegExp(r'\s*[—–]\s*'), ', ');
+  s = s.replaceAll(RegExp(r'\s+'), ' ');
   s = s.replaceAll(RegExp(r'\.\s*\.+'), '.');
 
-  return s.replaceAll(RegExp(r'\s+'), ' ').trim();
+  return s.trim();
+}
+
+List<String> splitSpeechChunks(String text, {int maxLen = 220}) {
+  final clean = text.trim();
+  if (clean.isEmpty) return const [];
+  final sentences = clean.split(RegExp(r'(?<=[.!?;])\s+'));
+  final chunks = <String>[];
+  var current = '';
+  for (final sent in sentences) {
+    final s = sent.trim();
+    if (s.isEmpty) continue;
+    if (current.isEmpty) {
+      current = s;
+    } else if (current.length + 1 + s.length <= maxLen) {
+      current = '$current $s';
+    } else {
+      chunks.add(current);
+      current = s;
+    }
+  }
+  if (current.isNotEmpty) chunks.add(current);
+  return chunks;
 }

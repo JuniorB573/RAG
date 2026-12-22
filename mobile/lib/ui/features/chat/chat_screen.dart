@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
@@ -36,6 +36,8 @@ class ChatScreen extends StatefulWidget {
 }
 
 class _ChatScreenState extends State<ChatScreen> {
+  static const _shareChannel = MethodChannel('bj.codenum.codenum_bj/share');
+
   final _inputCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
   final stt.SpeechToText _speech = stt.SpeechToText();
@@ -48,6 +50,8 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _speechAvailable = false;
   bool _isListening = false;
   String? _speakingMessageId;
+  int _speechRunId = 0;
+  int _dictationRunId = 0;
   String _dictationBase = '';
   String? _pendingPhotoBase64;
   Uint8List? _pendingPhotoBytes;
@@ -62,9 +66,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _initVoice() async {
-    _tts.setCompletionHandler(() {
-      if (mounted) setState(() => _speakingMessageId = null);
-    });
+    _tts.setCompletionHandler(() {});
     _tts.setCancelHandler(() {
       if (mounted) setState(() => _speakingMessageId = null);
     });
@@ -72,13 +74,16 @@ class _ChatScreenState extends State<ChatScreen> {
       if (mounted) setState(() => _speakingMessageId = null);
     });
     try {
+      await _tts.awaitSpeakCompletion(true);
       await _tts.setVolume(1.0);
-      await _tts.setSpeechRate(0.48);
+      await _tts.setSpeechRate(0.47);
     } catch (_) {}
   }
 
   @override
   void dispose() {
+    _speechRunId += 1;
+    _dictationRunId += 1;
     _speech.stop();
     _tts.stop();
     _inputCtrl.dispose();
@@ -86,11 +91,11 @@ class _ChatScreenState extends State<ChatScreen> {
     super.dispose();
   }
 
-  Future<void> _takePhoto() async {
+  Future<void> _pickPhoto(ImageSource source) async {
     if (!widget.authViewModel.serverOnline) return;
     try {
       final picked = await _picker.pickImage(
-        source: ImageSource.camera,
+        source: source,
         maxWidth: 1024,
         maxHeight: 1024,
         imageQuality: 78,
@@ -105,13 +110,69 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (_) {}
   }
 
+  Future<void> _openPhotoPicker() async {
+    if (!widget.authViewModel.serverOnline) return;
+    final t = AppStrings.of(widget.authViewModel.lang);
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    t.photoSourceTitle,
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_camera_outlined, color: AppTheme.emeraldLight),
+                title: Text(t.takePhoto),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _pickPhoto(ImageSource.camera);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_library_outlined, color: AppTheme.emeraldLight),
+                title: Text(t.importPhoto),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _pickPhoto(ImageSource.gallery);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _stopDictationCleanly() async {
+    _dictationRunId += 1;
+    _dictationBase = '';
+    try {
+      await _speech.cancel();
+    } catch (_) {
+      try {
+        await _speech.stop();
+      } catch (_) {}
+    }
+    if (mounted) setState(() => _isListening = false);
+  }
+
   Future<void> _toggleDictation() async {
     final lang = widget.authViewModel.lang;
     final t = AppStrings.of(lang);
 
     if (_isListening) {
-      await _speech.stop();
-      if (mounted) setState(() => _isListening = false);
+      await _stopDictationCleanly();
       return;
     }
 
@@ -137,18 +198,21 @@ class _ChatScreenState extends State<ChatScreen> {
     }
 
     _dictationBase = _inputCtrl.text.trim();
+    final runId = ++_dictationRunId;
     final localeId = lang == 'en' ? 'en_US' : 'fr_FR';
     setState(() => _isListening = true);
     await _speech.listen(
       localeId: localeId,
       onResult: (result) {
+        if (!mounted || runId != _dictationRunId) return;
         final spoken = result.recognizedWords.trim();
-        final combined = _dictationBase.isEmpty
-            ? spoken
-            : '$_dictationBase $spoken';
+        final combined = (_dictationBase.isEmpty ? spoken : '$_dictationBase $spoken').trimLeft();
+        final formatted = combined.isNotEmpty
+            ? '${combined[0].toUpperCase()}${combined.substring(1)}'
+            : '';
         _inputCtrl.value = TextEditingValue(
-          text: combined,
-          selection: TextSelection.collapsed(offset: combined.length),
+          text: formatted,
+          selection: TextSelection.collapsed(offset: formatted.length),
         );
         if (result.finalResult && mounted) {
           setState(() => _isListening = false);
@@ -157,23 +221,62 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  Future<void> _selectBestTtsVoice(String lang) async {
+    final prefix = lang == 'en' ? 'en' : 'fr';
+    try {
+      await _tts.setLanguage(lang == 'en' ? 'en-US' : 'fr-FR');
+      final voices = await _tts.getVoices;
+      if (voices is List) {
+        Map<String, String>? best;
+        for (final v in voices) {
+          if (v is! Map) continue;
+          final locale = (v['locale'] ?? '').toString().toLowerCase();
+          final name = (v['name'] ?? '').toString().toLowerCase();
+          if (!locale.startsWith(prefix)) continue;
+          if (locale == 'fr-fr' || locale == 'fr_fr' || name.contains('network') || name.contains('local')) {
+            best = v.map((k, val) => MapEntry(k.toString(), val.toString()));
+            if (name.contains('fra') || name.contains('fr-fr')) break;
+          }
+          best ??= v.map((k, val) => MapEntry(k.toString(), val.toString()));
+        }
+        if (best != null) {
+          await _tts.setVoice(best);
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _stopSpeechCleanly() async {
+    _speechRunId += 1;
+    await _tts.stop();
+    if (mounted) setState(() => _speakingMessageId = null);
+  }
+
   Future<void> _toggleSpeakMessage(ChatMessage msg) async {
     if (_speakingMessageId == msg.id) {
-      await _tts.stop();
-      if (mounted) setState(() => _speakingMessageId = null);
+      await _stopSpeechCleanly();
       return;
     }
+    final runId = ++_speechRunId;
     await _tts.stop();
     final lang = widget.authViewModel.lang;
     final clean = stripMarkdownForSpeech(msg.content, lang: lang);
-    if (clean.isEmpty) return;
+    final chunks = splitSpeechChunks(clean, maxLen: 220);
+    if (chunks.isEmpty) return;
 
-    await _tts.setLanguage(lang == 'en' ? 'en-US' : 'fr-FR');
+    await _selectBestTtsVoice(lang);
     await _tts.setVolume(1.0);
-    await _tts.setSpeechRate(0.48);
+    await _tts.setSpeechRate(0.47);
     await _tts.setPitch(1.0);
     if (mounted) setState(() => _speakingMessageId = msg.id);
-    await _tts.speak(clean);
+
+    for (final chunk in chunks) {
+      if (!mounted || runId != _speechRunId) return;
+      await _tts.speak(chunk);
+    }
+    if (mounted && runId == _speechRunId) {
+      setState(() => _speakingMessageId = null);
+    }
   }
 
   void _scrollToBottom() {
@@ -245,6 +348,7 @@ class _ChatScreenState extends State<ChatScreen> {
         content: TextField(
           controller: ctrl,
           autofocus: true,
+          textCapitalization: TextCapitalization.sentences,
           decoration: InputDecoration(labelText: t.renameHint),
           onSubmitted: (_) async {
             await widget.chatViewModel.renameThread(thread.id, ctrl.text);
@@ -288,9 +392,17 @@ class _ChatScreenState extends State<ChatScreen> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                  TextField(controller: nomCtrl, decoration: InputDecoration(labelText: t.lastName)),
+                  TextField(
+                    controller: nomCtrl,
+                    textCapitalization: TextCapitalization.words,
+                    decoration: InputDecoration(labelText: t.lastName),
+                  ),
                   const SizedBox(height: 10),
-                  TextField(controller: prenomCtrl, decoration: InputDecoration(labelText: t.firstName)),
+                  TextField(
+                    controller: prenomCtrl,
+                    textCapitalization: TextCapitalization.words,
+                    decoration: InputDecoration(labelText: t.firstName),
+                  ),
                   const SizedBox(height: 12),
                   BirthDateField(
                     value: dobCtrl.text,
@@ -344,11 +456,87 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  void _sendCurrentQuestion() {
+  Future<void> _shareConversation(String title, List<ChatMessage> msgs) async {
+    if (msgs.isEmpty) return;
+    final authVm = widget.authViewModel;
+    final lang = authVm.lang;
+    final t = AppStrings.of(lang);
+    final user = authVm.session!.user;
+    final link = await widget.chatViewModel.createShareLink(
+      title: title,
+      lang: lang,
+      authorName: '${user.prenom} ${user.nom}'.trim(),
+      messages: msgs,
+    );
+    if (!mounted) return;
+    var copied = false;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Row(
+            children: [
+              const Icon(Icons.share_outlined, size: 20, color: AppTheme.emeraldLight),
+              const SizedBox(width: 8),
+              Expanded(child: Text(t.shareTitle, style: const TextStyle(fontSize: 16))),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(t.shareDesc, style: const TextStyle(fontSize: 12.5, color: Colors.grey)),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.grey.withValues(alpha: 0.3)),
+                ),
+                child: SelectableText(
+                  link,
+                  maxLines: 2,
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: Text(t.close)),
+            OutlinedButton.icon(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: link));
+                setDialogState(() => copied = true);
+              },
+              icon: Icon(copied ? Icons.check : Icons.copy, size: 16),
+              label: Text(copied ? t.linkCopied : t.copyLink),
+            ),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(backgroundColor: AppTheme.emerald),
+              onPressed: () async {
+                Navigator.pop(ctx);
+                try {
+                  await _shareChannel.invokeMethod('shareText', {
+                    'title': title,
+                    'text': '$title\n$link',
+                  });
+                } catch (_) {
+                  await Clipboard.setData(ClipboardData(text: link));
+                }
+              },
+              icon: const Icon(Icons.send_outlined, size: 16),
+              label: Text(t.shareVia),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _sendCurrentQuestion() async {
     if (!widget.authViewModel.serverOnline) return;
     if (_isListening) {
-      _speech.stop();
-      setState(() => _isListening = false);
+      await _stopDictationCleanly();
     }
     final lang = widget.authViewModel.lang;
     final t = AppStrings.of(lang);
@@ -358,11 +546,13 @@ class _ChatScreenState extends State<ChatScreen> {
 
     final question = raw.isNotEmpty ? raw : t.photoDefaultPrompt;
     _inputCtrl.clear();
-    setState(() {
-      _pendingPhotoBase64 = null;
-      _pendingPhotoBytes = null;
-    });
-    widget.chatViewModel.sendQuestion(
+    if (mounted) {
+      setState(() {
+        _pendingPhotoBase64 = null;
+        _pendingPhotoBytes = null;
+      });
+    }
+    await widget.chatViewModel.sendQuestion(
       question,
       lang: lang,
       imageBase64: photoB64,
@@ -425,6 +615,12 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
             actions: [
+              if (!_showLibrary && vm.messages.isNotEmpty)
+                IconButton(
+                  icon: const Icon(Icons.share_outlined, size: 20),
+                  tooltip: t.shareChat,
+                  onPressed: () => _shareConversation(activeThreadTitle, vm.messages),
+                ),
               IconButton(
                 icon: Icon(widget.isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined),
                 onPressed: widget.onToggleTheme,
@@ -549,6 +745,12 @@ class _ChatScreenState extends State<ChatScreen> {
                                       Navigator.pop(context);
                                       await Future<void>.delayed(const Duration(milliseconds: 120));
                                       if (mounted) _openRenameDialog(th);
+                                    } else if (action == 'share') {
+                                      Navigator.pop(context);
+                                      await Future<void>.delayed(const Duration(milliseconds: 120));
+                                      if (mounted) {
+                                        await _shareConversation(th.title, th.messages);
+                                      }
                                     } else if (action == 'export') {
                                       Navigator.pop(context);
                                       await Future<void>.delayed(const Duration(milliseconds: 120));
@@ -581,6 +783,16 @@ class _ChatScreenState extends State<ChatScreen> {
                                           const Icon(Icons.edit_outlined, size: 17),
                                           const SizedBox(width: 10),
                                           Text(t.rename),
+                                        ],
+                                      ),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'share',
+                                      child: Row(
+                                        children: [
+                                          const Icon(Icons.share_outlined, size: 17),
+                                          const SizedBox(width: 10),
+                                          Text(t.shareChat),
                                         ],
                                       ),
                                     ),
@@ -1032,64 +1244,92 @@ class _ChatScreenState extends State<ChatScreen> {
                                 ),
                               ),
                             ),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: TextField(
+                          Container(
+                            decoration: BoxDecoration(
+                              color: Theme.of(context).inputDecorationTheme.fillColor,
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(
+                                color: widget.isDark
+                                    ? AppTheme.nightBorder
+                                    : const Color(0xFFD9D6CA),
+                              ),
+                            ),
+                            padding: const EdgeInsets.fromLTRB(12, 6, 8, 8),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                TextField(
                                   controller: _inputCtrl,
                                   enabled: authVm.serverOnline,
-                                  textInputAction: TextInputAction.send,
-                                  onSubmitted: authVm.serverOnline ? (_) => _sendCurrentQuestion() : null,
+                                  minLines: 1,
+                                  maxLines: 6,
+                                  keyboardType: TextInputType.multiline,
+                                  textCapitalization: TextCapitalization.sentences,
+                                  textInputAction: TextInputAction.newline,
                                   decoration: InputDecoration(
                                     hintText: authVm.serverOnline ? t.inputHint : t.offlineInputHint,
+                                    filled: false,
+                                    border: InputBorder.none,
+                                    enabledBorder: InputBorder.none,
+                                    focusedBorder: InputBorder.none,
+                                    disabledBorder: InputBorder.none,
                                     contentPadding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                      vertical: 12,
+                                      horizontal: 4,
+                                      vertical: 6,
                                     ),
                                   ),
                                 ),
-                              ),
-                              const SizedBox(width: 6),
-                              IconButton.outlined(
-                                tooltip: t.takePhoto,
-                                onPressed: (vm.loading || !authVm.serverOnline) ? null : _takePhoto,
-                                icon: const Icon(Icons.photo_camera_outlined),
-                              ),
-                              const SizedBox(width: 6),
-                              IconButton.outlined(
-                                tooltip: _isListening ? t.stopDictate : t.dictate,
-                                style: _isListening
-                                    ? IconButton.styleFrom(
-                                        backgroundColor: Colors.redAccent.withValues(alpha: 0.16),
-                                        foregroundColor: Colors.redAccent,
-                                      )
-                                    : null,
-                                onPressed: (vm.loading || !authVm.serverOnline) ? null : _toggleDictation,
-                                icon: Icon(_isListening ? Icons.mic_off : Icons.mic),
-                              ),
-                              const SizedBox(width: 6),
-                              IconButton.filled(
-                                style: IconButton.styleFrom(backgroundColor: AppTheme.emerald),
-                                onPressed: (vm.loading || !authVm.serverOnline) ? null : _sendCurrentQuestion,
-                                icon: const Icon(Icons.send, color: Colors.white),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          DropdownButtonFormField<String>(
-                            initialValue: vm.lawFilter ?? '',
-                            isExpanded: true,
-                            isDense: true,
-                            decoration: const InputDecoration(
-                              contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                const SizedBox(height: 4),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: DropdownButtonFormField<String>(
+                                        initialValue: vm.lawFilter ?? '',
+                                        isExpanded: true,
+                                        isDense: true,
+                                        decoration: const InputDecoration(
+                                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                        ),
+                                        items: [
+                                          DropdownMenuItem(value: '', child: Text(t.allLaws, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5))),
+                                          DropdownMenuItem(value: 'CODE-DU-NUMERIQUE', child: Text(t.law2017, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5))),
+                                          DropdownMenuItem(value: 'LOI-2020-35-CODE-NUMERIQUE', child: Text(t.law2020, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5))),
+                                          DropdownMenuItem(value: 'le-nouveau-code-penal-2018', child: Text(t.law2018, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5))),
+                                        ],
+                                        onChanged: vm.setLawFilter,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    IconButton.outlined(
+                                      tooltip: t.photoSourceTitle,
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: (vm.loading || !authVm.serverOnline) ? null : _openPhotoPicker,
+                                      icon: const Icon(Icons.photo_camera_outlined, size: 20),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    IconButton.outlined(
+                                      tooltip: _isListening ? t.stopDictate : t.dictate,
+                                      visualDensity: VisualDensity.compact,
+                                      style: _isListening
+                                          ? IconButton.styleFrom(
+                                              backgroundColor: Colors.redAccent.withValues(alpha: 0.16),
+                                              foregroundColor: Colors.redAccent,
+                                            )
+                                          : null,
+                                      onPressed: (vm.loading || !authVm.serverOnline) ? null : _toggleDictation,
+                                      icon: Icon(_isListening ? Icons.mic_off : Icons.mic, size: 20),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    IconButton.filled(
+                                      visualDensity: VisualDensity.compact,
+                                      style: IconButton.styleFrom(backgroundColor: AppTheme.emerald),
+                                      onPressed: (vm.loading || !authVm.serverOnline) ? null : _sendCurrentQuestion,
+                                      icon: const Icon(Icons.send, size: 19, color: Colors.white),
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ),
-                            items: [
-                              DropdownMenuItem(value: '', child: Text(t.allLaws, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))),
-                              DropdownMenuItem(value: 'CODE-DU-NUMERIQUE', child: Text(t.law2017, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))),
-                              DropdownMenuItem(value: 'LOI-2020-35-CODE-NUMERIQUE', child: Text(t.law2020, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))),
-                              DropdownMenuItem(value: 'le-nouveau-code-penal-2018', child: Text(t.law2018, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))),
-                            ],
-                            onChanged: vm.setLawFilter,
                           ),
                         ],
                       ),

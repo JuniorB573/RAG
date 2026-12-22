@@ -191,4 +191,80 @@ class ApiService {
       text: (d['text'] ?? '').toString(),
     );
   }
+
+  static const _webOrigin = 'https://codenum-bj.vercel.app';
+
+  Future<String> createShareLink({
+    required String title,
+    required String lang,
+    required String authorName,
+    required List<ChatMessage> messages,
+  }) async {
+    final compactApi = [
+      for (final m in messages.take(60))
+        if (m.content.trim().isNotEmpty)
+          {
+            'id': m.id,
+            'role': m.role,
+            'content': m.content,
+            if (m.sources.isNotEmpty)
+              'sources': [
+                for (final s in m.sources.take(8)) s.toJson(),
+              ],
+            if (m.refused) 'refused': true,
+          },
+    ];
+
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('$_baseUrl/api/share'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'title': title,
+              'lang': lang,
+              'author_name': authorName,
+              'messages': compactApi,
+            }),
+          )
+          .timeout(const Duration(seconds: 6));
+      if (resp.statusCode == 200) {
+        final d = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+        final id = (d['share_id'] ?? '').toString().trim();
+        if (id.isNotEmpty) {
+          return '$_webOrigin/share/${Uri.encodeComponent(id)}';
+        }
+      }
+    } catch (_) {}
+
+    final payload = {
+      't': title,
+      'l': lang == 'en' ? 'en' : 'fr',
+      'a': authorName,
+      'c': DateTime.now().toUtc().toIso8601String(),
+      'm': [
+        for (final m in messages.take(35))
+          if (m.content.trim().isNotEmpty)
+            {
+              'i': m.id,
+              'r': m.role,
+              'c': m.content,
+              if (m.sources.isNotEmpty)
+                's': [
+                  for (final s in m.sources.take(5))
+                    {
+                      'label': s.label,
+                      'loi': s.loi,
+                      'article': s.article,
+                      'ctx': s.ctx,
+                      'text': s.text.length > 700 ? s.text.substring(0, 700) : s.text,
+                      'is_cross_ref': s.isCrossRef,
+                    },
+                ],
+            },
+      ],
+    };
+    final encoded = base64UrlEncode(utf8.encode(jsonEncode(payload))).replaceAll('=', '');
+    return '$_webOrigin/share/local?d=$encoded';
+  }
 }

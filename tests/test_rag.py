@@ -256,3 +256,34 @@ def test_fastapi_endpoints(tmp_path, monkeypatch):
             json={"question": "   ", "provider_mode": "offline", "lang": "fr", "history": []},
         )
         assert bad_empty.status_code == 422
+
+        created_share = client.post(
+            "/api/share",
+            json={
+                "title": "Harcèlement en ligne",
+                "lang": "fr",
+                "author_name": "Junior BIAHOU",
+                "messages": [
+                    {"id": "u1", "role": "user", "content": "Quelle sanction ?"},
+                    {
+                        "id": "a1",
+                        "role": "assistant",
+                        "content": "Article 550 du Code du numérique.",
+                        "sources": [
+                            {
+                                "label": "CODE-DU-NUMERIQUE, Article 550",
+                                "loi": "CODE-DU-NUMERIQUE",
+                                "article": "550",
+                                "text": "Texte officiel...",
+                            }
+                        ],
+                    },
+                ],
+            },
+        )
+        assert created_share.status_code == 200
+        sid = created_share.json()["share_id"]
+        fetched_share = client.get(f"/api/share/{sid}")
+        assert fetched_share.status_code == 200
+        assert fetched_share.json()["title"] == "Harcèlement en ligne"
+        assert len(fetched_share.json()["messages"]) == 2
