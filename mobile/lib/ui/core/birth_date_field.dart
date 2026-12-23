@@ -74,18 +74,26 @@ class BirthDateField extends StatelessWidget {
       onChanged('$ny-$nm-$nd');
     }
 
+    final menuBg = Theme.of(context).colorScheme.surface;
+    final itemStyle = TextStyle(
+      fontSize: 12.5,
+      color: Theme.of(context).colorScheme.onSurface,
+    );
+
     final dayDrop = DropdownButtonFormField<String>(
       initialValue: day,
       isExpanded: true,
       isDense: true,
       iconSize: 18,
+      dropdownColor: menuBg,
+      style: itemStyle,
       decoration: InputDecoration(
         hintText: isEn ? 'Day' : 'Jour',
         contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
       ),
       items: [
         for (final d in days)
-          DropdownMenuItem(value: d, child: Text('${int.parse(d)}', style: const TextStyle(fontSize: 12.5))),
+          DropdownMenuItem(value: d, child: Text('${int.parse(d)}', style: itemStyle)),
       ],
       onChanged: (v) {
         if (v != null) emit(d: v);
@@ -98,6 +106,8 @@ class BirthDateField extends StatelessWidget {
       isExpanded: true,
       isDense: true,
       iconSize: 18,
+      dropdownColor: menuBg,
+      style: itemStyle,
       decoration: InputDecoration(
         hintText: isEn ? 'Month' : 'Mois',
         contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
@@ -106,7 +116,7 @@ class BirthDateField extends StatelessWidget {
         for (var i = 0; i < months.length; i++)
           DropdownMenuItem(
             value: (i + 1).toString().padLeft(2, '0'),
-            child: Text(months[i], overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
+            child: Text(months[i], overflow: TextOverflow.ellipsis, style: itemStyle),
           ),
       ],
       onChanged: (v) {
@@ -120,13 +130,15 @@ class BirthDateField extends StatelessWidget {
       isExpanded: true,
       isDense: true,
       iconSize: 18,
+      dropdownColor: menuBg,
+      style: itemStyle,
       decoration: InputDecoration(
         hintText: isEn ? 'Year' : 'Année',
         contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
       ),
       items: [
         for (final y in years)
-          DropdownMenuItem(value: y, child: Text(y, style: const TextStyle(fontSize: 12.5))),
+          DropdownMenuItem(value: y, child: Text(y, style: itemStyle)),
       ],
       onChanged: (v) {
         if (v != null) emit(y: v);

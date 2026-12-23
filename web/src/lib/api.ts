@@ -195,6 +195,7 @@ export interface SharedConversationData {
     role: "user" | "assistant";
     content: string;
     imageDataUrl?: string;
+    images?: string[];
     sources?: SourceItem[];
     refused?: boolean;
   }>;

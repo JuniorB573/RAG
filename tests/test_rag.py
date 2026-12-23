@@ -293,8 +293,30 @@ def test_fastapi_endpoints(tmp_path, monkeypatch):
 def test_photo_ocr_and_analysis_fallback(monkeypatch):
     import rag_engine.llm_router as router_mod
 
-    monkeypatch.setattr(router_mod, "_ocr_image_bytes", lambda _b: "Article 550 harcelement electronique")
+    monkeypatch.setattr(
+        router_mod,
+        "_orient_and_ocr",
+        lambda b, m="image/jpeg": (b, m, "Article 550 harcelement electronique"),
+    )
     monkeypatch.setattr(router_mod, "_has_internet", lambda: False)
-    q, vis = router_mod._analyze_photo_for_rag((b"fakeimg", "image/jpeg"), "Analyse cette photo")
+    q, vis, imgs = router_mod._analyze_photo_for_rag(
+        (b"fakeimg", "image/jpeg"),
+        "Analyse cette photo selon le droit du numérique et le Code pénal du Bénin.",
+    )
     assert "Article 550" in q
     assert "Texte OCR extrait" in vis
+    assert len(imgs) == 1
+
+    monkeypatch.setattr(
+        router_mod,
+        "_orient_and_ocr",
+        lambda b, m="image/jpeg": (b, m, ""),
+    )
+    monkeypatch.setattr(router_mod, "_ocr_image_bytes", lambda _b: "")
+    q2, vis2, imgs2 = router_mod._analyze_photo_for_rag(
+        (b"portrait", "image/jpeg"),
+        "Analyse cette photo selon le droit du numérique et le Code pénal du Bénin.",
+    )
+    assert q2 == ""
+    assert "aucun texte" in vis2.lower()
+    assert len(imgs2) == 1

@@ -18,6 +18,13 @@ class AppStrings {
   String get birthDate => isEn ? 'Date of birth' : 'Date de naissance';
   String get email => isEn ? 'Email address' : 'Adresse email';
   String get password => isEn ? 'Password' : 'Mot de passe';
+  String get confirmPassword =>
+      isEn ? 'Confirm password' : 'Confirmer le mot de passe';
+  String get passwordMismatch => isEn
+      ? 'Passwords do not match'
+      : 'Les mots de passe ne correspondent pas';
+  String get showPassword => isEn ? 'Show' : 'Afficher';
+  String get hidePassword => isEn ? 'Hide' : 'Masquer';
   String get requiredField => isEn ? 'Required' : 'Obligatoire';
   String get requiredDate => isEn ? 'Date required' : 'Date requise';
   String get invalidEmail => isEn ? 'Invalid email' : 'Email invalide';
@@ -100,10 +107,14 @@ String get shareChat => isEn ? 'Share' : 'Partager';
   String get copyLink => isEn ? 'Copy link' : 'Copier le lien';
   String get linkCopied => isEn ? 'Link copied!' : 'Lien copié !';
   String get shareVia => isEn ? 'Share via…' : 'Partager via…';
+  String get shareUnavailable => isEn
+      ? 'Short share link unavailable right now. Please use Export PDF.'
+      : 'Lien de partage court indisponible pour le moment. Utilisez Exporter en PDF.';
   String get photoSourceTitle => isEn ? 'Add a photo' : 'Ajouter une photo';
   String get takePhoto => isEn ? 'Take a photo' : 'Prendre une photo';
   String get importPhoto => isEn ? 'Import a photo' : 'Importer une photo';
   String get removePhoto => isEn ? 'Remove photo' : 'Retirer la photo';
+  String get rotatePhoto => isEn ? 'Rotate' : 'Pivoter';
   String maxPhotosHint(int count) =>
       isEn ? '$count/10 photos max' : '$count/10 photos max';
   String get photoDefaultPrompt => isEn

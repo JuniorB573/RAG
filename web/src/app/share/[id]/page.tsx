@@ -193,14 +193,15 @@ export default function SharedConversationPage() {
                   <div key={m.id} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
                     {m.role === "user" ? (
                       <div className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm whitespace-pre-wrap break-words space-y-2 ${cardCls}`}>
-                        {m.imageDataUrl && (
+                        {((m.images && m.images.length > 0) ? m.images : m.imageDataUrl ? [m.imageDataUrl] : []).map((imgUrl, idx) => (
                           // eslint-disable-next-line @next/next/no-img-element
                           <img
-                            src={m.imageDataUrl}
-                            alt="Photo"
+                            key={`${m.id}-simg-${idx}`}
+                            src={imgUrl}
+                            alt={`Photo ${idx + 1}`}
                             className="max-h-52 rounded-xl object-contain"
                           />
-                        )}
+                        ))}
                         <div>{m.content}</div>
                       </div>
                     ) : (

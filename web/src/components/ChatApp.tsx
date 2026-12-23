@@ -133,6 +133,8 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   const [lightboxState, setLightboxState] = useState<{
     images: string[];
     index: number;
+    angles: number[];
+    pendingIds?: string[];
   } | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
@@ -142,6 +144,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
     title: string;
     url: string;
     copied: boolean;
+    error?: string;
   } | null>(null);
   const [sharingBusy, setSharingBusy] = useState(false);
 
@@ -597,6 +600,51 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
       reader.readAsDataURL(file);
     });
 
+  const rotateDataUrl90 = (
+    dataUrl: string
+  ): Promise<{ dataUrl: string; base64: string; mime: string } | null> =>
+    new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const w = img.naturalHeight || img.height || 1;
+        const h = img.naturalWidth || img.width || 1;
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.translate(w / 2, h / 2);
+        ctx.rotate(Math.PI / 2);
+        ctx.drawImage(img, -h / 2, -w / 2, h, w);
+        const nextUrl = canvas.toDataURL("image/jpeg", 0.85);
+        const base64 = nextUrl.split(",")[1] || "";
+        resolve(base64 ? { dataUrl: nextUrl, base64, mime: "image/jpeg" } : null);
+      };
+      img.onerror = () => resolve(null);
+      img.src = dataUrl;
+    });
+
+  const rotatePendingPhoto = async (photoId: string) => {
+    const target = pendingPhotos.find((p) => p.id === photoId);
+    if (!target) return;
+    const rotated = await rotateDataUrl90(target.dataUrl);
+    if (!rotated) return;
+    setPendingPhotos((prev) =>
+      prev.map((item) => (item.id === photoId ? { ...item, ...rotated } : item))
+    );
+    setLightboxState((prev) => {
+      if (!prev?.pendingIds) return prev;
+      const idx = prev.pendingIds.indexOf(photoId);
+      if (idx === -1) return prev;
+      const nextImages = [...prev.images];
+      nextImages[idx] = rotated.dataUrl;
+      return { ...prev, images: nextImages };
+    });
+  };
+
   const handlePhotoCaptured = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = Array.from(e.target.files || []).filter((f) => f.type.startsWith("image/"));
     e.target.value = "";
@@ -673,6 +721,8 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
         messages: msgs,
       });
       setShareModal({ title, url, copied: false });
+    } catch {
+      setShareModal({ title, url: "", copied: false, error: t.shareUnavailable });
     } finally {
       setSharingBusy(false);
     }
@@ -1313,10 +1363,23 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                                 setLightboxState({
                                   images: pendingPhotos.map((p) => p.dataUrl),
                                   index: idx,
+                                  angles: pendingPhotos.map(() => 0),
+                                  pendingIds: pendingPhotos.map((p) => p.id),
                                 })
                               }
                               className="w-15 h-15 object-cover rounded-xl border border-current/20 cursor-pointer hover:opacity-90 transition"
                             />
+                            <button
+                              type="button"
+                              title={t.rotatePhoto}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                rotatePendingPhoto(ph.id);
+                              }}
+                              className="absolute -bottom-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#0B6E4F] text-white flex items-center justify-center shadow"
+                            >
+                              <RotateCw className="w-2.5 h-2.5" />
+                            </button>
                             <button
                               type="button"
                               title={t.removePhoto}
@@ -1353,35 +1416,20 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                       className="w-full bg-transparent px-2 py-1 text-sm sm:text-base resize-none overflow-y-auto max-h-42 focus:outline-none leading-relaxed"
                     />
                     <div className="flex items-center justify-between gap-2 pt-1 min-w-0">
-                      <select
-                        value={lawFilter}
-                        onChange={(e) => setLawFilter(e.target.value)}
-                        className="min-w-0 flex-1 max-w-[58%] truncate text-xs bg-transparent border border-current/15 rounded-xl px-2.5 py-1.5 opacity-80 focus:outline-none"
-                      >
-                        <option value="" className="text-black">
-                          {t.allLaws}
-                        </option>
-                        {LAW_CATALOG.map((l) => (
-                          <option key={l.id} value={l.id} className="text-black">
-                            {l.badge} · {l.title}
-                          </option>
-                        ))}
-                      </select>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <div data-photo-menu="true" className="relative">
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                        <div data-photo-menu="true" className="relative shrink-0">
                           <button
                             type="button"
                             onClick={() => setPhotoMenuOpen((v) => !v)}
                             disabled={loading || !isOnline || pendingPhotos.length >= 10}
-                            title={t.takePhoto}
-                            className="w-9 h-9 rounded-xl border border-current/15 opacity-75 hover:opacity-100 disabled:opacity-35 flex items-center justify-center transition"
+                            title={`${t.takePhoto} / ${t.importPhoto}`}
+                            className="w-9 h-9 rounded-xl border border-current/15 opacity-80 hover:opacity-100 disabled:opacity-35 flex items-center justify-center transition"
                           >
-                            <Camera className="w-4 h-4" />
+                            <Plus className="w-4 h-4" />
                           </button>
                           {photoMenuOpen && (
                             <div
-                              className={`absolute right-0 bottom-full mb-2 w-48 rounded-2xl border shadow-xl p-1.5 z-50 ${
+                              className={`absolute left-0 bottom-full mb-2 w-52 rounded-2xl border shadow-xl p-1.5 z-50 ${
                                 darkMode
                                   ? "bg-[#232320] border-[#383833] text-[#ECECEC]"
                                   : "bg-white border-[#E4E1D6] text-[#1F1E1B]"
@@ -1412,6 +1460,24 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                             </div>
                           )}
                         </div>
+                        <select
+                          value={lawFilter}
+                          onChange={(e) => setLawFilter(e.target.value)}
+                          style={{ colorScheme: darkMode ? "dark" : "light" }}
+                          className="min-w-0 flex-1 max-w-[68%] truncate text-xs bg-transparent border border-current/15 rounded-xl px-2.5 py-1.5 opacity-80 focus:outline-none"
+                        >
+                          <option value="" className={darkMode ? "bg-[#232320] text-[#ECECEC]" : "bg-white text-[#1F1E1B]"}>
+                            {t.allLaws}
+                          </option>
+                          {LAW_CATALOG.map((l) => (
+                            <option key={l.id} value={l.id} className={darkMode ? "bg-[#232320] text-[#ECECEC]" : "bg-white text-[#1F1E1B]"}>
+                              {l.badge} · {l.title}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           onClick={toggleDictation}
@@ -1479,7 +1545,11 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                                         src={imgUrl}
                                         alt={`Photo ${imgIdx + 1}`}
                                         onClick={() =>
-                                          setLightboxState({ images: msgImages, index: imgIdx })
+                                          setLightboxState({
+                                            images: msgImages,
+                                            index: imgIdx,
+                                            angles: msgImages.map(() => 0),
+                                          })
                                         }
                                         className="h-28 w-28 sm:h-32 sm:w-32 rounded-xl object-cover border border-current/15 cursor-pointer hover:opacity-90 transition"
                                       />
@@ -1716,10 +1786,23 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                                 setLightboxState({
                                   images: pendingPhotos.map((p) => p.dataUrl),
                                   index: idx,
+                                  angles: pendingPhotos.map(() => 0),
+                                  pendingIds: pendingPhotos.map((p) => p.id),
                                 })
                               }
                               className="w-14 h-14 object-cover rounded-xl border border-current/20 cursor-pointer hover:opacity-90 transition"
                             />
+                            <button
+                              type="button"
+                              title={t.rotatePhoto}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                rotatePendingPhoto(ph.id);
+                              }}
+                              className="absolute -bottom-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#0B6E4F] text-white flex items-center justify-center shadow"
+                            >
+                              <RotateCw className="w-2.5 h-2.5" />
+                            </button>
                             <button
                               type="button"
                               title={t.removePhoto}
@@ -1764,34 +1847,20 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                         className="w-full bg-transparent px-2 py-1 text-sm resize-none overflow-y-auto max-h-42 focus:outline-none leading-relaxed"
                       />
                       <div className="flex items-center justify-between gap-2 min-w-0">
-                        <select
-                          value={lawFilter}
-                          onChange={(e) => setLawFilter(e.target.value)}
-                          className="min-w-0 flex-1 max-w-[58%] truncate text-xs bg-transparent border border-current/15 rounded-xl px-2 py-1.5 opacity-75 focus:outline-none"
-                        >
-                          <option value="" className="text-black">
-                            {t.allLawsShort}
-                          </option>
-                          {LAW_CATALOG.map((l) => (
-                            <option key={l.id} value={l.id} className="text-black">
-                              {l.badge}
-                            </option>
-                          ))}
-                        </select>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <div data-photo-menu="true" className="relative">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                          <div data-photo-menu="true" className="relative shrink-0">
                             <button
                               type="button"
                               onClick={() => setPhotoMenuOpen((v) => !v)}
                               disabled={loading || !isOnline || pendingPhotos.length >= 10}
-                              title={t.takePhoto}
-                              className="p-2 rounded-xl border border-current/15 opacity-75 hover:opacity-100 disabled:opacity-35 transition"
+                              title={`${t.takePhoto} / ${t.importPhoto}`}
+                              className="p-2 rounded-xl border border-current/15 opacity-80 hover:opacity-100 disabled:opacity-35 transition"
                             >
-                              <Camera className="w-4 h-4" />
+                              <Plus className="w-4 h-4" />
                             </button>
                             {photoMenuOpen && (
                               <div
-                                className={`absolute right-0 bottom-full mb-2 w-48 rounded-2xl border shadow-xl p-1.5 z-50 ${
+                                className={`absolute left-0 bottom-full mb-2 w-52 rounded-2xl border shadow-xl p-1.5 z-50 ${
                                   darkMode
                                     ? "bg-[#232320] border-[#383833] text-[#ECECEC]"
                                     : "bg-white border-[#E4E1D6] text-[#1F1E1B]"
@@ -1822,6 +1891,23 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                               </div>
                             )}
                           </div>
+                          <select
+                            value={lawFilter}
+                            onChange={(e) => setLawFilter(e.target.value)}
+                            style={{ colorScheme: darkMode ? "dark" : "light" }}
+                            className="min-w-0 flex-1 max-w-[68%] truncate text-xs bg-transparent border border-current/15 rounded-xl px-2 py-1.5 opacity-75 focus:outline-none"
+                          >
+                            <option value="" className={darkMode ? "bg-[#232320] text-[#ECECEC]" : "bg-white text-[#1F1E1B]"}>
+                              {t.allLawsShort}
+                            </option>
+                            {LAW_CATALOG.map((l) => (
+                              <option key={l.id} value={l.id} className={darkMode ? "bg-[#232320] text-[#ECECEC]" : "bg-white text-[#1F1E1B]"}>
+                                {l.badge}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
                             onClick={toggleDictation}
@@ -1876,13 +1962,36 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
           onClick={() => setLightboxState(null)}
           className="fixed inset-0 z-50 bg-black/88 flex items-center justify-center p-4"
         >
-          <button
-            type="button"
-            onClick={() => setLightboxState(null)}
-            className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="absolute top-4 right-4 flex items-center gap-2 z-10">
+            <button
+              type="button"
+              title={t.rotatePhoto}
+              onClick={(e) => {
+                e.stopPropagation();
+                const pid = lightboxState.pendingIds?.[lightboxState.index];
+                if (pid) {
+                  rotatePendingPhoto(pid);
+                } else {
+                  setLightboxState((prev) => {
+                    if (!prev) return null;
+                    const nextAngles = [...prev.angles];
+                    nextAngles[prev.index] = ((nextAngles[prev.index] || 0) + 90) % 360;
+                    return { ...prev, angles: nextAngles };
+                  });
+                }
+              }}
+              className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center"
+            >
+              <RotateCw className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setLightboxState(null)}
+              className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
           {lightboxState.images.length > 1 && (
             <>
               <button
@@ -1898,7 +2007,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                       : null
                   );
                 }}
-                className="absolute left-3 sm:left-6 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center"
+                className="absolute left-3 sm:left-6 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center z-10"
               >
                 <ChevronLeft className="w-5 h-5" />
               </button>
@@ -1910,7 +2019,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                     prev ? { ...prev, index: (prev.index + 1) % prev.images.length } : null
                   );
                 }}
-                className="absolute right-3 sm:right-6 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center"
+                className="absolute right-3 sm:right-6 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center z-10"
               >
                 <ChevronRight className="w-5 h-5" />
               </button>
@@ -1921,7 +2030,10 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
             src={lightboxState.images[lightboxState.index]}
             alt="Photo"
             onClick={(e) => e.stopPropagation()}
-            className="max-h-[86vh] max-w-[92vw] rounded-2xl object-contain shadow-2xl"
+            style={{
+              transform: `rotate(${lightboxState.angles[lightboxState.index] || 0}deg)`,
+            }}
+            className="max-h-[82vh] max-w-[88vw] rounded-2xl object-contain shadow-2xl transition-transform duration-200"
           />
           {lightboxState.images.length > 1 && (
             <span className="absolute bottom-5 text-xs text-white/80 bg-black/50 px-3 py-1 rounded-full">
@@ -1947,29 +2059,37 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <p className="text-xs opacity-75 leading-relaxed">{t.shareModalDesc}</p>
-            <div className={`flex items-center gap-2 border rounded-xl p-1.5 ${inputBoxCls}`}>
-              <input
-                type="text"
-                readOnly
-                value={shareModal.url}
-                onFocus={(e) => e.currentTarget.select()}
-                className="min-w-0 flex-1 bg-transparent px-2 py-1 text-xs focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(shareModal.url);
-                    setShareModal((prev) => (prev ? { ...prev, copied: true } : null));
-                  } catch {}
-                }}
-                className="shrink-0 px-3 py-1.5 rounded-lg bg-[#0B6E4F] hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 transition"
-              >
-                {shareModal.copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{shareModal.copied ? t.linkCopied : t.copyLink}</span>
-              </button>
-            </div>
+            {shareModal.error ? (
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs leading-relaxed">
+                {shareModal.error}
+              </div>
+            ) : (
+              <>
+                <p className="text-xs opacity-75 leading-relaxed">{t.shareModalDesc}</p>
+                <div className={`flex items-center gap-2 border rounded-xl p-1.5 ${inputBoxCls}`}>
+                  <input
+                    type="text"
+                    readOnly
+                    value={shareModal.url}
+                    onFocus={(e) => e.currentTarget.select()}
+                    className="min-w-0 flex-1 bg-transparent px-2 py-1 text-xs focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(shareModal.url);
+                        setShareModal((prev) => (prev ? { ...prev, copied: true } : null));
+                      } catch {}
+                    }}
+                    className="shrink-0 px-3 py-1.5 rounded-lg bg-[#0B6E4F] hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 transition"
+                  >
+                    {shareModal.copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{shareModal.copied ? t.linkCopied : t.copyLink}</span>
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -2033,6 +2153,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                 value={profileDob}
                 onChange={setProfileDob}
                 lang={lang}
+                darkMode={darkMode}
                 className={inputBoxCls}
               />
             </div>

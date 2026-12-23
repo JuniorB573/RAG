@@ -606,59 +606,144 @@ def _build_prompt(question: str, sources: list[dict], history: list[dict] | None
 
 
 _OFFTOPIC_SYSTEM_FR = """Tu es CodeNum BJ, l'assistant IA chaleureux et professionnel spécialisé dans le droit du numérique en République du Bénin (Code du numérique Loi n° 2017-20, Loi n° 2020-35 et Code pénal Loi n° 2018-16).
-L'utilisateur vient d'envoyer un message conversationnel ou hors sujet (salutation, compliment, émotion ou question sans rapport direct avec ces lois).
+L'utilisateur vient d'envoyer un message conversationnel, hors sujet, ou une photo neutre sans texte juridique ni contexte précisé.
 RÈGLES :
-1. Réceptionne d'abord avec bienveillance, esprit ou humour léger ce que l'utilisateur vient de dire (ex. s'il dit "salut" ou "je t'aime", réponds-lui brièvement sur un ton chaleureux et humain).
-2. Explique ensuite clairement en 1 à 2 phrases que ton domaine d'expertise est le droit béninois du numérique et le Code pénal (pas d'invention d'articles ni de fausses citations).
-3. Invite-le à te poser une question concrète sur le Code du numérique, la protection des données, la cybercriminalité ou la Loi n° 2020-35.
+1. Si des images sont jointes : décris d'abord fidèlement ce que tu observes sur l'image (et indique si aucun texte n'a été détecté), puis demande gentiment quel est le contexte juridique (ex. publication de photo sans accord / atteinte à la vie privée, usurpation d'identité, harcèlement, contrat ou preuve numérique). N'invente jamais d'infraction ni d'article non pertinent.
+2. Sinon (message texte hors sujet) : réceptionne avec bienveillance ou humour léger ce que l'utilisateur vient de dire (ex. "salut" ou "je t'aime"), puis précise que ton expertise porte sur le droit béninois du numérique et le Code pénal.
+3. Invite-le à poser une question concrète sur le Code du numérique, la protection des données, la cybercriminalité ou la Loi n° 2020-35.
 Réponds de façon naturelle et concise en français (3 à 5 phrases maximum)."""
 
 _OFFTOPIC_SYSTEM_EN = """You are CodeNum BJ, a warm and professional AI assistant specialized in digital law in the Republic of Benin (Digital Code Law No. 2017-20, Law No. 2020-35, and Penal Code Law No. 2018-16).
-The user just sent a conversational or off-topic message (greeting, compliment, affection, or something outside Benin's digital/penal law corpus).
+The user just sent a conversational/off-topic message or a neutral photo without detected legal text or specified legal context.
 RULES:
-1. First acknowledge what the user said warmly, naturally, and with light charm or friendliness.
-2. Then politely clarify in 1-2 sentences that you are trained specifically for Benin digital law and the Penal Code (never invent articles or legal rules).
-3. Invite them to ask a question about Benin's Digital Code, personal data protection, cybercrime, or Law No. 2020-35.
+1. If images are attached: first describe accurately what you see in the image (and note if no readable text was detected), then kindly ask what legal situation applies (e.g. photo published without consent / privacy, identity theft, cyber harassment, digital evidence or contract). Never invent an offense or cite irrelevant articles.
+2. Otherwise (text off-topic): acknowledge warmly, naturally, and politely clarify that you are trained for Benin digital law and the Penal Code.
+3. Invite them to ask a concrete question about Benin's Digital Code, personal data protection, cybercrime, or Law No. 2020-35.
 Keep your reply natural and concise in English (3-5 sentences max)."""
 
 
-def _ocr_image_bytes(image_bytes: bytes) -> str:
-    """Extrait le texte visible d'une photo via OCR local (Tesseract + Pillow)."""
+def _is_generic_photo_prompt(question: str) -> bool:
+    low = (question or "").strip().lower()
+    return low.startswith((
+        "analyse cette photo",
+        "analyse ces photos",
+        "analyze this photo",
+        "analyze these photos",
+    ))
+
+
+def _ocr_score(text: str) -> float:
+    words = re.findall(r"[A-Za-zÀ-ÿ]{2,}", text or "")
+    digits = re.findall(r"\d+", text or "")
+    return float(len(words)) + 0.5 * float(len(digits))
+
+
+def _ocr_pass(gray_img, pytesseract_mod) -> str:
+    try:
+        text = pytesseract_mod.image_to_string(gray_img, lang="fra+eng", config="--psm 6")
+    except Exception:
+        text = pytesseract_mod.image_to_string(gray_img, config="--psm 6")
+    cleaned = re.sub(r"[ \t]+", " ", text or "")
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    if len(cleaned) < 12:
+        try:
+            alt = pytesseract_mod.image_to_string(gray_img, lang="fra+eng", config="--psm 3")
+        except Exception:
+            alt = pytesseract_mod.image_to_string(gray_img, config="--psm 3")
+        alt_clean = re.sub(r"\n{3,}", "\n\n", re.sub(r"[ \t]+", " ", alt or "")).strip()
+        if len(alt_clean) > len(cleaned):
+            cleaned = alt_clean
+    return cleaned
+
+
+def _orient_and_ocr(image_bytes: bytes, mime: str = "image/jpeg") -> tuple[bytes, str, str]:
+    """Détecte l'orientation (EXIF + Tesseract OSD + multi-angles 90/180/270) et extrait le texte OCR."""
     if not image_bytes:
-        return ""
+        return image_bytes, mime, ""
     try:
         from PIL import Image, ImageOps
         import pytesseract
 
-        img = Image.open(io.BytesIO(image_bytes))
-        img = ImageOps.exif_transpose(img)
+        raw_img = Image.open(io.BytesIO(image_bytes))
+        orig_orientation = raw_img.getexif().get(274, 1)
+        img = ImageOps.exif_transpose(raw_img)
         if img.mode not in ("RGB", "L"):
             img = img.convert("RGB")
-        gray = ImageOps.autocontrast(img.convert("L"))
+        exif_changed = orig_orientation not in (1, None)
+
+        def _prep_gray(pil_img):
+            w, h = pil_img.size
+            work = pil_img
+            if max(w, h) < 1400 and max(w, h) > 0:
+                scale = min(3.0, 1400.0 / float(max(w, h)))
+                work = work.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
+            return ImageOps.autocontrast(work.convert("L"))
+
+        gray_0 = _prep_gray(img)
+        detected_angle = 0
         try:
-            text = pytesseract.image_to_string(gray, lang="fra+eng", config="--psm 6")
+            osd = pytesseract.image_to_osd(gray_0, output_type=pytesseract.Output.DICT)
+            rot = int(osd.get("rotate", 0) or 0)
+            conf = float(osd.get("orientation_conf", 0.0) or 0.0)
+            if rot in (90, 180, 270) and conf >= 1.5:
+                detected_angle = rot
         except Exception:
-            text = pytesseract.image_to_string(gray, config="--psm 6")
-        cleaned = re.sub(r"[ \t]+", " ", text or "")
-        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
-        return cleaned[:3500]
+            pass
+
+        if detected_angle:
+            oriented_img = img.rotate(-detected_angle, expand=True)
+            best_text = _ocr_pass(_prep_gray(oriented_img), pytesseract)
+        else:
+            best_text = _ocr_pass(gray_0, pytesseract)
+            oriented_img = img
+            base_score = _ocr_score(best_text)
+            if len(best_text) < 28 or base_score < 6.0:
+                best_score = base_score
+                for angle in (90, 180, 270):
+                    cand_img = img.rotate(-angle, expand=True)
+                    cand_text = _ocr_pass(_prep_gray(cand_img), pytesseract)
+                    cand_score = _ocr_score(cand_text)
+                    if cand_score >= max(6.0, base_score * 1.4) and cand_score > best_score:
+                        best_score = cand_score
+                        best_text = cand_text
+                        oriented_img = cand_img
+                        detected_angle = angle
+
+        out_bytes = image_bytes
+        out_mime = mime or "image/jpeg"
+        if exif_changed or detected_angle != 0:
+            buf = io.BytesIO()
+            oriented_img.convert("RGB").save(buf, format="JPEG", quality=88)
+            out_bytes = buf.getvalue()
+            out_mime = "image/jpeg"
+        return out_bytes, out_mime, best_text[:3500]
     except Exception:
-        return ""
+        return image_bytes, mime, ""
+
+
+def _ocr_image_bytes(image_bytes: bytes) -> str:
+    """Extrait le texte visible d'une photo via OCR local avec redressement automatique."""
+    _, _, txt = _orient_and_ocr(image_bytes, "image/jpeg")
+    return txt
 
 
 def _analyze_photo_for_rag(
     image_data: tuple[bytes, str] | list[tuple[bytes, str]],
     user_question: str,
     is_en: bool = False,
-) -> tuple[str, str]:
-    """Combine OCR local (Tesseract) et Vision multimodale sur 1 à 10 photos."""
+) -> tuple[str, str, list[tuple[bytes, str]]]:
+    """Redresse automatiquement les images (0/90/180/270°), extrait l'OCR et analyse en Vision sur 1 à 10 photos."""
     all_images = [image_data] if isinstance(image_data, tuple) else list(image_data)
     if not all_images:
-        return user_question, ""
+        return user_question, "", []
 
+    oriented_images: list[tuple[bytes, str]] = []
     ocr_chunks: list[str] = []
-    for idx_img, (raw_bytes, _mime) in enumerate(all_images[:10], start=1):
-        txt_ocr = _ocr_image_bytes(raw_bytes)
+    for idx_img, (raw_bytes, mime) in enumerate(all_images[:10], start=1):
+        norm_bytes, norm_mime, txt_ocr = _orient_and_ocr(raw_bytes, mime)
+        if norm_bytes == raw_bytes and not txt_ocr:
+            txt_ocr = _ocr_image_bytes(raw_bytes)
+        oriented_images.append((norm_bytes, norm_mime))
         if txt_ocr:
             prefix = f"[Photo {idx_img}] " if len(all_images) > 1 else ""
             ocr_chunks.append(f"{prefix}{txt_ocr[:1200]}")
@@ -667,22 +752,27 @@ def _analyze_photo_for_rag(
     visual_parts: list[str] = []
     if ocr_text:
         visual_parts.append(f"Texte OCR extrait : {ocr_text[:2200]}")
+    else:
+        visual_parts.append("OCR local : aucun texte lisible détecté dans l'image.")
+
+    generic_prompt = _is_generic_photo_prompt(user_question)
 
     try:
         from google.genai import types
 
-        ocr_hint = f"\nTexte déjà détecté par OCR local :\n{ocr_text[:2200]}\n" if ocr_text else ""
+        ocr_hint = f"\nTexte déjà détecté par OCR local :\n{ocr_text[:2200]}\n" if ocr_text else "\nOCR local : aucun texte lisible.\n"
         prompt = (
-            f"Tu analyses {len(all_images)} image(s) envoyée(s) à un assistant juridique spécialisé en droit béninois (Code du numérique Loi 2017-20, Loi 2020-35, Code pénal 2018-16).\n"
+            f"Tu analyses {len(oriented_images)} image(s) envoyée(s) à un assistant juridique spécialisé en droit béninois (Code du numérique Loi 2017-20, Loi 2020-35, Code pénal 2018-16).\n"
             f"Question de l'utilisateur : {user_question}\n"
             f"{ocr_hint}\n"
             "TÂCHE :\n"
-            "1) Résume fidèlement ce que montrent la ou les images et complète/corrige le texte lisible (capture WhatsApp/SMS/réseaux sociaux, document officiel, contrat, mise en demeure, photo de personne publiée sans accord, montant, infraction).\n"
-            "2) Sur la dernière ligne commençant EXACTEMENT par REQUETE:, écris 10 à 25 mots-clés juridiques en français pour rechercher les articles applicables, OU écris REQUETE: HORS_SUJET uniquement si l'image et la question sont totalement hors du droit et du numérique."
+            "1) Résume fidèlement ce que montrent la ou les images (et complète/corrige tout texte visible : capture WhatsApp/SMS/réseaux sociaux, document officiel, contrat, mise en demeure, photo d'identité/portrait, scène).\n"
+            "2) Sur la dernière ligne commençant EXACTEMENT par REQUETE:, écris 10 à 25 mots-clés juridiques en français pour rechercher les articles applicables UNIQUEMENT si l'image montre un document/texte/infraction ou si l'utilisateur précise un problème juridique. "
+            "Si c'est une photo neutre (ex. portrait normal, objet, paysage) sans texte ni contexte juridique précisé par l'utilisateur, écris EXACTEMENT : REQUETE: HORS_SUJET"
         )
         cfg = types.GenerateContentConfig(temperature=0.0, max_output_tokens=420)
         models = [CONFIG["LLM_MODEL"]] + [m for m in CONFIG.get("LLM_FALLBACKS", []) if m != CONFIG["LLM_MODEL"]]
-        parts = [types.Part.from_bytes(data=b, mime_type=m) for b, m in all_images[:10]]
+        parts = [types.Part.from_bytes(data=b, mime_type=m) for b, m in oriented_images[:10]]
         for model in models:
             if model in _DEAD_MODELS:
                 continue
@@ -707,20 +797,32 @@ def _analyze_photo_for_rag(
                     visual_parts.append(f"Analyse visuelle : {vision_summary}")
                 combined_visual = " | ".join(visual_parts)
                 if query_part and "HORS_SUJET" not in query_part.upper():
-                    combined_q = f"{user_question} {query_part} {ocr_text[:500]}".strip()
-                    return combined_q, combined_visual
-                return f"{user_question} {ocr_text[:500]}".strip(), combined_visual
+                    combined_q = (
+                        f"{query_part} {ocr_text[:500]}".strip()
+                        if generic_prompt
+                        else f"{user_question} {query_part} {ocr_text[:500]}".strip()
+                    )
+                    return combined_q, combined_visual, oriented_images
+                if generic_prompt and not ocr_text:
+                    return "", combined_visual, oriented_images
+                if "HORS_SUJET" in query_part.upper():
+                    return "", combined_visual, oriented_images
+                return f"{user_question} {ocr_text[:500]}".strip(), combined_visual, oriented_images
             except Exception:
                 continue
     except Exception:
         pass
 
-    fallback_q = f"{user_question} {ocr_text[:700]}".strip() if ocr_text else user_question
-    return fallback_q, " | ".join(visual_parts)
+    if generic_prompt and not ocr_text:
+        return "", " | ".join(visual_parts), oriented_images
+    fallback_q = f"{ocr_text[:700]}".strip() if (generic_prompt and ocr_text) else (
+        f"{user_question} {ocr_text[:700]}".strip() if ocr_text else user_question
+    )
+    return fallback_q, " | ".join(visual_parts), oriented_images
 
 
 def _extract_photo_legal_query(image_data: tuple[bytes, str], user_question: str) -> str:
-    combined, _ = _analyze_photo_for_rag(image_data, user_question)
+    combined, _, _ = _analyze_photo_for_rag(image_data, user_question)
     return combined
 
 
@@ -763,28 +865,48 @@ def stream_answer(
     visual_summary = ""
     if images_data:
         if pmode in ("auto", "online") and _has_internet():
-            search_question, visual_summary = _analyze_photo_for_rag(
+            search_question, visual_summary, oriented_imgs = _analyze_photo_for_rag(
                 images_data,
                 clean_question,
                 is_en=is_en,
             )
+            if oriented_imgs:
+                images_data = oriented_imgs
         else:
-            ocr_parts = [_ocr_image_bytes(b) for b, _ in images_data]
-            ocr_only = "\n".join(p for p in ocr_parts if p).strip()
+            oriented_imgs: list[tuple[bytes, str]] = []
+            ocr_parts: list[str] = []
+            for b, m in images_data:
+                ob, om, ot = _orient_and_ocr(b, m)
+                oriented_imgs.append((ob, om))
+                if ot:
+                    ocr_parts.append(ot)
+            if oriented_imgs:
+                images_data = oriented_imgs
+            ocr_only = "\n".join(ocr_parts).strip()
             if ocr_only:
-                search_question = f"{clean_question} {ocr_only[:700]}".strip()
+                search_question = (
+                    ocr_only[:700].strip()
+                    if _is_generic_photo_prompt(clean_question)
+                    else f"{clean_question} {ocr_only[:700]}".strip()
+                )
                 visual_summary = f"Texte OCR extrait : {ocr_only[:1800]}"
+            elif _is_generic_photo_prompt(clean_question):
+                search_question = ""
+                visual_summary = "OCR local : aucun texte lisible détecté dans l'image."
 
-    variants, sources, retrieval_strategy = select_sources(
-        idx,
-        search_question,
-        mode=mode,
-        multiquery=multiquery,
-        reranker=reranker,
-        offline=offline_flag,
-        law_filter=law_filter,
-        history=history,
-    )
+    if search_question.strip():
+        variants, sources, retrieval_strategy = select_sources(
+            idx,
+            search_question,
+            mode=mode,
+            multiquery=multiquery,
+            reranker=reranker,
+            offline=offline_flag,
+            law_filter=law_filter,
+            history=history,
+        )
+    else:
+        variants, sources, retrieval_strategy = [], [], "visual_clarification"
 
     yield {
         "type": "sources",
@@ -839,9 +961,16 @@ def stream_answer(
                         return
                 except Exception:
                     pass
+        fallback_refusal = refusal_msg
+        if images_data and _is_generic_photo_prompt(clean_question):
+            fallback_refusal = (
+                "No readable legal text was detected in the attached image. Please describe your situation (e.g., photo published without consent, online harassment, or digital document)."
+                if is_en
+                else "Aucun texte juridique lisible n'a été détecté sur cette image. Précisez votre situation (ex. photo publiée sans accord, usurpation d'identité, harcèlement ou document numérique) pour que je cite les articles applicables."
+            )
         yield {
             "type": "done",
-            "answer": refusal_msg,
+            "answer": fallback_refusal,
             "refused": True,
             "provider": "guardrail",
             "model": "threshold",

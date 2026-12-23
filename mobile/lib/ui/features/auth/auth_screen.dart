@@ -16,10 +16,13 @@ class AuthScreen extends StatefulWidget {
 
 class _AuthScreenState extends State<AuthScreen> {
   bool _isRegister = false;
+  bool _obscurePassword = true;
+  bool _obscureConfirm = true;
   final _formKey = GlobalKey<FormState>();
 
   final _emailCtrl = TextEditingController();
   final _passwordCtrl = TextEditingController();
+  final _confirmPasswordCtrl = TextEditingController();
   final _nomCtrl = TextEditingController();
   final _prenomCtrl = TextEditingController();
   final _dobCtrl = TextEditingController();
@@ -28,6 +31,7 @@ class _AuthScreenState extends State<AuthScreen> {
   void dispose() {
     _emailCtrl.dispose();
     _passwordCtrl.dispose();
+    _confirmPasswordCtrl.dispose();
     _nomCtrl.dispose();
     _prenomCtrl.dispose();
     _dobCtrl.dispose();
@@ -196,14 +200,51 @@ class _AuthScreenState extends State<AuthScreen> {
                               const SizedBox(height: 12),
                               TextFormField(
                                 controller: _passwordCtrl,
-                                obscureText: true,
+                                obscureText: _obscurePassword,
                                 decoration: InputDecoration(
                                   labelText: t.password,
                                   prefixIcon: const Icon(Icons.lock_outline),
+                                  suffixIcon: IconButton(
+                                    tooltip: _obscurePassword ? t.showPassword : t.hidePassword,
+                                    onPressed: () => setState(() {
+                                      _obscurePassword = !_obscurePassword;
+                                    }),
+                                    icon: Icon(
+                                      _obscurePassword
+                                          ? Icons.visibility_outlined
+                                          : Icons.visibility_off_outlined,
+                                    ),
+                                  ),
                                 ),
                                 validator: (v) =>
                                     (v == null || v.length < 6) ? t.minChars : null,
                               ),
+                              if (_isRegister) ...[
+                                const SizedBox(height: 12),
+                                TextFormField(
+                                  controller: _confirmPasswordCtrl,
+                                  obscureText: _obscureConfirm,
+                                  decoration: InputDecoration(
+                                    labelText: t.confirmPassword,
+                                    prefixIcon: const Icon(Icons.lock_outline),
+                                    suffixIcon: IconButton(
+                                      tooltip: _obscureConfirm ? t.showPassword : t.hidePassword,
+                                      onPressed: () => setState(() {
+                                        _obscureConfirm = !_obscureConfirm;
+                                      }),
+                                      icon: Icon(
+                                        _obscureConfirm
+                                            ? Icons.visibility_outlined
+                                            : Icons.visibility_off_outlined,
+                                      ),
+                                    ),
+                                  ),
+                                  validator: (v) =>
+                                      (v == null || v != _passwordCtrl.text)
+                                          ? t.passwordMismatch
+                                          : null,
+                                ),
+                              ],
                             ],
 
                             if (vm.error != null) ...[

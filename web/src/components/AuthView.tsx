@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { Mail, Lock, User, ArrowRight, CheckCircle2, Globe } from "lucide-react";
+import { Mail, Lock, User, ArrowRight, CheckCircle2, Globe, Eye, EyeOff } from "lucide-react";
 import { loginUser, loginWithGoogleToken, registerUser, updateProfile } from "@/lib/api";
 import { getT } from "@/lib/i18n";
 import { StoredSession } from "@/lib/offlineAuth";
@@ -37,6 +37,9 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [nom, setNom] = useState("");
   const [prenom, setPrenom] = useState("");
   const [dateNaissance, setDateNaissance] = useState("");
@@ -150,6 +153,11 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
         };
         onAuthenticated(withLang);
       } else {
+        if (password !== confirmPassword) {
+          setError(t.passwordMismatch);
+          setLoading(false);
+          return;
+        }
         const s = await registerUser({
           email,
           password,
@@ -210,10 +218,11 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
             id="auth-language-select"
             value={lang}
             onChange={(e) => handleLangChange(e.target.value as AppLang)}
+            style={{ colorScheme: "dark" }}
             className="w-full bg-[#1A1A18] border border-[#343430] rounded-xl px-3 py-2 text-sm text-[#ECECEC] focus:outline-none focus:border-[#0B6E4F]"
           >
-            <option value="fr">Français</option>
-            <option value="en">English</option>
+            <option value="fr" className="bg-[#1A1A18] text-[#ECECEC]">Français</option>
+            <option value="en" className="bg-[#1A1A18] text-[#ECECEC]">English</option>
           </select>
         </div>
 
@@ -369,16 +378,52 @@ export default function AuthView({ onAuthenticated, backendOnline }: AuthViewPro
                 <div className="relative">
                   <Lock className="w-4 h-4 text-[#7D7B73] absolute left-3 top-3" />
                   <input
-                    type="password"
+                    type={showPassword ? "text" : "password"}
                     required
                     minLength={6}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••"
-                    className="w-full bg-[#1A1A18] border border-[#343430] rounded-xl pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-[#0B6E4F]"
+                    className="w-full bg-[#1A1A18] border border-[#343430] rounded-xl pl-9 pr-10 py-2.5 text-sm focus:outline-none focus:border-[#0B6E4F]"
                   />
+                  <button
+                    type="button"
+                    aria-label={showPassword ? t.hidePassword : t.showPassword}
+                    title={showPassword ? t.hidePassword : t.showPassword}
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute right-2.5 top-2.5 p-1 text-[#A8A69E] hover:text-white transition"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
                 </div>
               </div>
+
+              {tab === "register" && (
+                <div>
+                  <label className="block text-xs font-medium text-[#A8A69E] mb-1">{t.confirmPassword}</label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-[#7D7B73] absolute left-3 top-3" />
+                    <input
+                      type={showConfirmPassword ? "text" : "password"}
+                      required
+                      minLength={6}
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="••••••"
+                      className="w-full bg-[#1A1A18] border border-[#343430] rounded-xl pl-9 pr-10 py-2.5 text-sm focus:outline-none focus:border-[#0B6E4F]"
+                    />
+                    <button
+                      type="button"
+                      aria-label={showConfirmPassword ? t.hidePassword : t.showPassword}
+                      title={showConfirmPassword ? t.hidePassword : t.showPassword}
+                      onClick={() => setShowConfirmPassword((v) => !v)}
+                      className="absolute right-2.5 top-2.5 p-1 text-[#A8A69E] hover:text-white transition"
+                    >
+                      {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {error && (
                 <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg p-2.5">{error}</p>

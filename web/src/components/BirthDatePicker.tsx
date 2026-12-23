@@ -38,6 +38,7 @@ interface BirthDatePickerProps {
   onChange: (isoDate: string) => void;
   lang: AppLang;
   className?: string;
+  darkMode?: boolean;
 }
 
 export default function BirthDatePicker({
@@ -45,6 +46,7 @@ export default function BirthDatePicker({
   onChange,
   lang,
   className = "",
+  darkMode = true,
 }: BirthDatePickerProps) {
   const parts = useMemo(() => {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((value || "").trim());
@@ -99,6 +101,10 @@ export default function BirthDatePicker({
   };
 
   const selectCls = `w-full min-w-0 border rounded-xl px-2 py-2.5 text-xs sm:text-sm focus:outline-none focus:border-[#0B6E4F] ${className}`;
+  const optionCls = darkMode
+    ? "bg-[#1A1A18] text-[#ECECEC]"
+    : "bg-white text-[#1F1E1B]";
+  const selectStyle = { colorScheme: darkMode ? ("dark" as const) : ("light" as const) };
 
   const daySelect = (
     <select
@@ -106,13 +112,14 @@ export default function BirthDatePicker({
       value={parts.day}
       onChange={(e) => updatePart("day", e.target.value)}
       required
+      style={selectStyle}
       className={selectCls}
     >
-      <option value="" className="text-black">
+      <option value="" className={optionCls}>
         {lang === "en" ? "Day" : "Jour"}
       </option>
       {days.map((d) => (
-        <option key={d} value={d} className="text-black">
+        <option key={d} value={d} className={optionCls}>
           {parseInt(d, 10)}
         </option>
       ))}
@@ -125,15 +132,16 @@ export default function BirthDatePicker({
       value={parts.month}
       onChange={(e) => updatePart("month", e.target.value)}
       required
+      style={selectStyle}
       className={selectCls}
     >
-      <option value="" className="text-black">
+      <option value="" className={optionCls}>
         {lang === "en" ? "Month" : "Mois"}
       </option>
       {months.map((label, idx) => {
         const val = String(idx + 1).padStart(2, "0");
         return (
-          <option key={val} value={val} className="text-black">
+          <option key={val} value={val} className={optionCls}>
             {label}
           </option>
         );
@@ -147,13 +155,14 @@ export default function BirthDatePicker({
       value={parts.year}
       onChange={(e) => updatePart("year", e.target.value)}
       required
+      style={selectStyle}
       className={selectCls}
     >
-      <option value="" className="text-black">
+      <option value="" className={optionCls}>
         {lang === "en" ? "Year" : "Année"}
       </option>
       {years.map((y) => (
-        <option key={y} value={y} className="text-black">
+        <option key={y} value={y} className={optionCls}>
           {y}
         </option>
       ))}

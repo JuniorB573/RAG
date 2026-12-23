@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -135,9 +137,55 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (_) {}
   }
 
-  void _openPhotoViewer(List<Uint8List> images, int initialIndex) {
+  Future<Uint8List?> _rotateImageBytes90(Uint8List bytes) async {
+    try {
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      final src = frame.image;
+      final newW = src.height.toDouble();
+      final newH = src.width.toDouble();
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder, Rect.fromLTWH(0, 0, newW, newH));
+      canvas.translate(newW / 2, newH / 2);
+      canvas.rotate(math.pi / 2);
+      canvas.drawImage(
+        src,
+        Offset(-src.width / 2, -src.height / 2),
+        Paint()..filterQuality = FilterQuality.high,
+      );
+      final picture = recorder.endRecording();
+      final outImg = await picture.toImage(src.height, src.width);
+      final data = await outImg.toByteData(format: ui.ImageByteFormat.png);
+      src.dispose();
+      outImg.dispose();
+      return data?.buffer.asUint8List();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Uint8List?> _rotatePendingPhoto(int index) async {
+    if (index < 0 || index >= _pendingPhotos.length) return null;
+    final rotated = await _rotateImageBytes90(_pendingPhotos[index].bytes);
+    if (rotated == null || !mounted) return null;
+    setState(() {
+      if (index < _pendingPhotos.length) {
+        _pendingPhotos[index] = (base64: base64Encode(rotated), bytes: rotated);
+      }
+    });
+    return rotated;
+  }
+
+  void _openPhotoViewer(
+    List<Uint8List> images,
+    int initialIndex, {
+    bool isPending = false,
+  }) {
     if (images.isEmpty) return;
-    var currentIdx = initialIndex.clamp(0, images.length - 1);
+    final list = List<Uint8List>.from(images);
+    final turns = List<int>.filled(list.length, 0);
+    var currentIdx = initialIndex.clamp(0, list.length - 1);
+    final t = AppStrings.of(widget.authViewModel.lang);
     showDialog<void>(
       context: context,
       barrierColor: Colors.black.withValues(alpha: 0.92),
@@ -151,19 +199,45 @@ class _ChatScreenState extends State<ChatScreen> {
                   child: InteractiveViewer(
                     minScale: 0.8,
                     maxScale: 4.0,
-                    child: Image.memory(images[currentIdx], fit: BoxFit.contain),
+                    child: RotatedBox(
+                      quarterTurns: turns[currentIdx],
+                      child: Image.memory(list[currentIdx], fit: BoxFit.contain),
+                    ),
                   ),
                 ),
                 Positioned(
                   top: 12,
                   right: 12,
-                  child: IconButton(
-                    style: IconButton.styleFrom(backgroundColor: Colors.black54),
-                    onPressed: () => Navigator.pop(ctx),
-                    icon: const Icon(Icons.close, color: Colors.white),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: t.rotatePhoto,
+                        style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                        onPressed: () async {
+                          if (isPending) {
+                            final updated = await _rotatePendingPhoto(currentIdx);
+                            if (updated != null && ctx.mounted) {
+                              setModalState(() => list[currentIdx] = updated);
+                            }
+                          } else {
+                            setModalState(() {
+                              turns[currentIdx] = (turns[currentIdx] + 1) % 4;
+                            });
+                          }
+                        },
+                        icon: const Icon(Icons.rotate_right, color: Colors.white),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton(
+                        style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                        onPressed: () => Navigator.pop(ctx),
+                        icon: const Icon(Icons.close, color: Colors.white),
+                      ),
+                    ],
                   ),
                 ),
-                if (images.length > 1) ...[
+                if (list.length > 1) ...[
                   Positioned(
                     bottom: 20,
                     left: 0,
@@ -174,7 +248,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         IconButton(
                           style: IconButton.styleFrom(backgroundColor: Colors.black54),
                           onPressed: () => setModalState(() {
-                            currentIdx = (currentIdx - 1 + images.length) % images.length;
+                            currentIdx = (currentIdx - 1 + list.length) % list.length;
                           }),
                           icon: const Icon(Icons.chevron_left, color: Colors.white),
                         ),
@@ -186,7 +260,7 @@ class _ChatScreenState extends State<ChatScreen> {
                             borderRadius: BorderRadius.circular(999),
                           ),
                           child: Text(
-                            '${currentIdx + 1} / ${images.length}',
+                            '${currentIdx + 1} / ${list.length}',
                             style: const TextStyle(color: Colors.white, fontSize: 12),
                           ),
                         ),
@@ -194,7 +268,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         IconButton(
                           style: IconButton.styleFrom(backgroundColor: Colors.black54),
                           onPressed: () => setModalState(() {
-                            currentIdx = (currentIdx + 1) % images.length;
+                            currentIdx = (currentIdx + 1) % list.length;
                           }),
                           icon: const Icon(Icons.chevron_right, color: Colors.white),
                         ),
@@ -616,12 +690,21 @@ class _ChatScreenState extends State<ChatScreen> {
     final lang = authVm.lang;
     final t = AppStrings.of(lang);
     final user = authVm.session!.user;
-    final link = await widget.chatViewModel.createShareLink(
-      title: title,
-      lang: lang,
-      authorName: '${user.prenom} ${user.nom}'.trim(),
-      messages: msgs,
-    );
+    late final String link;
+    try {
+      link = await widget.chatViewModel.createShareLink(
+        title: title,
+        lang: lang,
+        authorName: '${user.prenom} ${user.nom}'.trim(),
+        messages: msgs,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(t.shareUnavailable)),
+      );
+      return;
+    }
     if (!mounted) return;
     var copied = false;
     await showDialog<void>(
@@ -1522,7 +1605,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   SizedBox(
-                                    height: 76,
+                                    height: 82,
                                     child: ListView.separated(
                                       scrollDirection: Axis.horizontal,
                                       itemCount: _pendingPhotos.length,
@@ -1530,7 +1613,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                       itemBuilder: (_, idx) {
                                         final ph = _pendingPhotos[idx];
                                         return Padding(
-                                          padding: const EdgeInsets.only(top: 6, right: 6),
+                                          padding: const EdgeInsets.only(top: 6, right: 6, bottom: 4),
                                           child: Stack(
                                             clipBehavior: Clip.none,
                                             children: [
@@ -1538,6 +1621,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                                 onTap: () => _openPhotoViewer(
                                                   [for (final p in _pendingPhotos) p.bytes],
                                                   idx,
+                                                  isPending: true,
                                                 ),
                                                 child: ClipRRect(
                                                   borderRadius: BorderRadius.circular(12),
@@ -1546,6 +1630,22 @@ class _ChatScreenState extends State<ChatScreen> {
                                                     width: 66,
                                                     height: 66,
                                                     fit: BoxFit.cover,
+                                                  ),
+                                                ),
+                                              ),
+                                              Positioned(
+                                                bottom: -5,
+                                                right: -5,
+                                                child: GestureDetector(
+                                                  onTap: () => _rotatePendingPhoto(idx),
+                                                  child: Container(
+                                                    width: 22,
+                                                    height: 22,
+                                                    decoration: const BoxDecoration(
+                                                      color: AppTheme.emerald,
+                                                      shape: BoxShape.circle,
+                                                    ),
+                                                    child: const Icon(Icons.rotate_right, size: 13, color: Colors.white),
                                                   ),
                                                 ),
                                               ),
@@ -1621,6 +1721,15 @@ class _ChatScreenState extends State<ChatScreen> {
                                 const SizedBox(height: 4),
                                 Row(
                                   children: [
+                                    IconButton.outlined(
+                                      tooltip: t.photoSourceTitle,
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: (vm.loading || !authVm.serverOnline || _pendingPhotos.length >= 10)
+                                          ? null
+                                          : _openPhotoPicker,
+                                      icon: const Icon(Icons.add, size: 20),
+                                    ),
+                                    const SizedBox(width: 6),
                                     Expanded(
                                       child: DropdownButtonFormField<String>(
                                         initialValue: vm.lawFilter ?? '',
@@ -1639,15 +1748,6 @@ class _ChatScreenState extends State<ChatScreen> {
                                       ),
                                     ),
                                     const SizedBox(width: 6),
-                                    IconButton.outlined(
-                                      tooltip: t.photoSourceTitle,
-                                      visualDensity: VisualDensity.compact,
-                                      onPressed: (vm.loading || !authVm.serverOnline || _pendingPhotos.length >= 10)
-                                          ? null
-                                          : _openPhotoPicker,
-                                      icon: const Icon(Icons.photo_camera_outlined, size: 20),
-                                    ),
-                                    const SizedBox(width: 4),
                                     IconButton.outlined(
                                       tooltip: _isListening ? t.stopDictate : t.dictate,
                                       visualDensity: VisualDensity.compact,

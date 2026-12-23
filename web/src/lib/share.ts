@@ -111,14 +111,12 @@ export async function createShareLink(params: {
       return `${baseOrigin}/s/${encodeURIComponent(created.share_id)}`;
     }
   } catch {
-    // Fallback autonome si le backend est hors ligne ou pas encore redéployé
+    // Pas de fallback URL longue (?d=...) : on exige un identifiant court côté serveur.
   }
 
-  const encoded = encodeSharePayload({
-    title: params.title,
-    lang: params.lang,
-    author_name: params.author_name,
-    messages: params.messages,
-  });
-  return `${baseOrigin}/s/local?d=${encoded}`;
+  throw new Error(
+    params.lang === "en"
+      ? "Short share link unavailable."
+      : "Lien de partage court indisponible."
+  );
 }
