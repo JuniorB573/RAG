@@ -33,7 +33,10 @@ export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
+  createdAt?: number;
+  feedback?: "up" | "down" | null;
   imageDataUrl?: string;
+  images?: string[];
   sources?: SourceItem[];
   provider?: string | null;
   model?: string | null;

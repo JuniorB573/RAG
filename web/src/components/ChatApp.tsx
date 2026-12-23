@@ -36,6 +36,10 @@ import {
   ImagePlus,
   Share2,
   Copy,
+  RotateCw,
+  ThumbsUp,
+  ThumbsDown,
+  ChevronLeft,
 } from "lucide-react";
 import { fetchFullArticle, fetchHealth, streamChat, updateProfile } from "@/lib/api";
 import { ConversationThread } from "@/lib/conversations";
@@ -123,11 +127,16 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   const [isListening, setIsListening] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
-  const [pendingPhoto, setPendingPhoto] = useState<{
-    dataUrl: string;
-    base64: string;
-    mime: string;
+  const [pendingPhotos, setPendingPhotos] = useState<
+    Array<{ id: string; dataUrl: string; base64: string; mime: string }>
+  >([]);
+  const [lightboxState, setLightboxState] = useState<{
+    images: string[];
+    index: number;
   } | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingMsgText, setEditingMsgText] = useState("");
   const [photoMenuOpen, setPhotoMenuOpen] = useState(false);
   const [shareModal, setShareModal] = useState<{
     title: string;
@@ -465,6 +474,9 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
         id: m.id,
         role: m.role,
         content: m.content,
+        ...(m.createdAt ? { createdAt: m.createdAt } : {}),
+        ...(m.feedback ? { feedback: m.feedback } : {}),
+        ...(m.images && m.images.length > 0 ? { images: m.images } : {}),
         ...(m.imageDataUrl ? { imageDataUrl: m.imageDataUrl } : {}),
         sources: m.sources,
         refused: m.refused,
@@ -508,6 +520,9 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
         id: m.id,
         role: m.role,
         content: m.content,
+        createdAt: m.createdAt,
+        feedback: m.feedback,
+        images: m.images,
         imageDataUrl: m.imageDataUrl,
         sources: m.sources,
         refused: m.refused,
@@ -544,34 +559,107 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
     setEditingTitle("");
   };
 
-  const handlePhotoCaptured = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file || !file.type.startsWith("image/")) return;
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      const rawUrl = String(reader.result || "");
-      const img = new Image();
-      img.onload = () => {
-        const maxSide = 1024;
-        const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement("canvas");
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, w, h);
-          const dataUrl = canvas.toDataURL("image/jpeg", 0.78);
-          const base64 = dataUrl.split(",")[1] || "";
-          setPendingPhoto({ dataUrl, base64, mime: "image/jpeg" });
-        }
+  const compressImageFile = (
+    file: File
+  ): Promise<{ id: string; dataUrl: string; base64: string; mime: string } | null> =>
+    new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const rawUrl = String(reader.result || "");
+        const img = new Image();
+        img.onload = () => {
+          const maxSide = 1024;
+          const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+          const w = Math.max(1, Math.round(img.width * scale));
+          const h = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, w, h);
+            const dataUrl = canvas.toDataURL("image/jpeg", 0.78);
+            const base64 = dataUrl.split(",")[1] || "";
+            resolve({
+              id: `ph-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              dataUrl,
+              base64,
+              mime: "image/jpeg",
+            });
+          } else {
+            resolve(null);
+          }
+        };
+        img.onerror = () => resolve(null);
+        img.src = rawUrl;
       };
-      img.src = rawUrl;
-    };
-    reader.readAsDataURL(file);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(file);
+    });
+
+  const handlePhotoCaptured = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = Array.from(e.target.files || []).filter((f) => f.type.startsWith("image/"));
+    e.target.value = "";
+    if (fileList.length === 0) return;
+
+    const remaining = Math.max(0, 10 - pendingPhotos.length);
+    if (remaining === 0) return;
+    const processed = await Promise.all(fileList.slice(0, remaining).map(compressImageFile));
+    const valid = processed.filter(
+      (item): item is { id: string; dataUrl: string; base64: string; mime: string } => Boolean(item)
+    );
+    if (valid.length > 0) {
+      setPendingPhotos((prev) => [...prev, ...valid].slice(0, 10));
+    }
+  };
+
+  const formatMsgTime = (ts?: number) => {
+    if (!ts) return "";
+    const diffMs = Date.now() - ts;
+    if (diffMs < 60_000) return t.justNow;
+    const d = new Date(ts);
+    const now = new Date();
+    const sameDay =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    if (sameDay) {
+      return d.toLocaleTimeString(lang === "en" ? "en-US" : "fr-FR", {
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    }
+    const yest = new Date(now);
+    yest.setDate(now.getDate() - 1);
+    const isYesterday =
+      d.getFullYear() === yest.getFullYear() &&
+      d.getMonth() === yest.getMonth() &&
+      d.getDate() === yest.getDate();
+    if (isYesterday) return t.yesterday;
+    return d.toLocaleDateString(lang === "en" ? "en-US" : "fr-FR", {
+      day: "numeric",
+      month: "short",
+    });
+  };
+
+  const copyMessageText = async (msgId: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedMsgId(msgId);
+      setTimeout(() => {
+        setCopiedMsgId((curr) => (curr === msgId ? null : curr));
+      }, 1600);
+    } catch {}
+  };
+
+  const toggleFeedback = (msgId: string, value: "up" | "down") => {
+    setMessages((prev) => {
+      const next = prev.map((m) =>
+        m.id === msgId ? { ...m, feedback: m.feedback === value ? null : value } : m
+      );
+      if (activeThreadId) syncMessagesToThread(activeThreadId, next);
+      return next;
+    });
   };
 
   const handleShareConversation = async (title: string, msgs: ChatMessage[]) => {
@@ -590,36 +678,63 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
     }
   };
 
-  const sendQuestion = async (rawQ?: string) => {
-    const photo = rawQ ? null : pendingPhoto;
+  const sendQuestion = async (
+    rawQ?: string,
+    opts?: { baseMessages?: ChatMessage[]; overrideImages?: string[] }
+  ) => {
+    const useComposer = rawQ === undefined;
+    const photos = useComposer ? pendingPhotos : [];
+    const overrideUrls = opts?.overrideImages || [];
+    const dataUrls = useComposer ? photos.map((p) => p.dataUrl) : overrideUrls;
+    const apiImages = useComposer
+      ? photos.map((p) => ({ base64: p.base64, mime: p.mime }))
+      : overrideUrls
+          .map((u) => {
+            const parts = u.split(",");
+            const b64 = parts[1] || "";
+            const mMatch = /^data:([^;]+);/.exec(u);
+            return b64 ? { base64: b64, mime: mMatch?.[1] || "image/jpeg" } : null;
+          })
+          .filter((x): x is { base64: string; mime: string } => Boolean(x));
+
     const rawText = (rawQ ?? input).trim();
-    const q = rawText || (photo ? t.photoDefaultPrompt : "");
+    const q = rawText || (dataUrls.length > 0 ? t.photoDefaultPrompt : "");
     if (!q || loading) return;
     if (!isOnline || (typeof navigator !== "undefined" && !navigator.onLine)) {
       return;
     }
     stopDictationCleanly();
-    if (!rawQ) {
+    if (useComposer) {
       setInput("");
-      setPendingPhoto(null);
+      setPendingPhotos([]);
       setPhotoMenuOpen(false);
     }
+    setEditingMsgId(null);
+    setEditingMsgText("");
     setActiveView("chat");
 
     const threadId = activeThreadId || `conv-${Date.now()}`;
     if (!activeThreadId) setActiveThreadId(threadId);
 
+    const nowTs = Date.now();
     const userMsg: ChatMessage = {
-      id: `u-${Date.now()}`,
+      id: `u-${nowTs}`,
       role: "user",
       content: q,
-      ...(photo ? { imageDataUrl: photo.dataUrl } : {}),
+      createdAt: nowTs,
+      ...(dataUrls.length > 0 ? { images: dataUrls, imageDataUrl: dataUrls[0] } : {}),
     };
-    const assistantId = `a-${Date.now()}`;
-    const placeholder: ChatMessage = { id: assistantId, role: "assistant", content: "" };
+    const assistantId = `a-${nowTs + 1}`;
+    const placeholder: ChatMessage = {
+      id: assistantId,
+      role: "assistant",
+      content: "",
+      createdAt: nowTs + 1,
+    };
 
-    const historyForApi = messages.slice(-8).map((m) => ({ role: m.role, content: m.content }));
-    const initialList = [...messages, userMsg, placeholder];
+    const baseList = opts?.baseMessages ?? messages;
+    const historyForApi = baseList.slice(-8).map((m) => ({ role: m.role, content: m.content }));
+    const initialList = [...baseList, userMsg, placeholder];
     setMessages(initialList);
     syncMessagesToThread(threadId, initialList, q);
     setLoading(true);
@@ -634,8 +749,9 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
         provider_mode: "online",
         law_filter: lawFilter || null,
         lang,
-        image_base64: photo?.base64 || null,
-        image_mime: photo?.mime || null,
+        image_base64: apiImages[0]?.base64 || null,
+        image_mime: apiImages[0]?.mime || null,
+        images: apiImages,
         history: historyForApi,
       },
       {
@@ -661,6 +777,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                     content: payload.answer || accText,
                     sources: sourcesBuf,
                     refused: payload.refused,
+                    createdAt: Date.now(),
                   }
                 : m
             );
@@ -682,6 +799,26 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
         },
       }
     );
+  };
+
+  const retryTurnAt = (idx: number, nextContent?: string) => {
+    if (loading || !isOnline) return;
+    let userIdx = idx;
+    if (messages[idx]?.role === "assistant") {
+      userIdx = idx - 1;
+      while (userIdx >= 0 && messages[userIdx].role !== "user") userIdx -= 1;
+    }
+    if (userIdx < 0 || !messages[userIdx]) return;
+    const targetUser = messages[userIdx];
+    const imgs =
+      targetUser.images && targetUser.images.length > 0
+        ? targetUser.images
+        : targetUser.imageDataUrl
+          ? [targetUser.imageDataUrl]
+          : [];
+    const baseMessages = messages.slice(0, userIdx);
+    const promptText = nextContent !== undefined ? nextContent : targetUser.content;
+    sendQuestion(promptText, { baseMessages, overrideImages: imgs });
   };
 
   const openArticle = async (src: SourceItem) => {
@@ -715,12 +852,8 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
         nom: profileNom,
         prenom: profilePrenom,
         date_naissance: profileDob,
-        lang: profileLang,
+        lang,
       });
-      setLang(profileLang);
-      try {
-        localStorage.setItem("codenumbj_lang", profileLang);
-      } catch {}
       onSessionUpdate(updated);
       setShowSettings(false);
     } catch (err) {
@@ -1168,24 +1301,37 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                     }}
                     className={`border rounded-3xl p-3 space-y-3 ${inputBoxCls}`}
                   >
-                    {pendingPhoto && (
-                      <div className="flex items-center gap-2.5 px-1">
-                        <div className="relative">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={pendingPhoto.dataUrl}
-                            alt="Photo"
-                            className="w-16 h-16 object-cover rounded-xl border border-current/20"
-                          />
-                          <button
-                            type="button"
-                            title={t.removePhoto}
-                            onClick={() => setPendingPhoto(null)}
-                            className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-black/80 text-white flex items-center justify-center text-xs"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </div>
+                    {pendingPhotos.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 px-1">
+                        {pendingPhotos.map((ph, idx) => (
+                          <div key={ph.id} className="relative group">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={ph.dataUrl}
+                              alt={`Photo ${idx + 1}`}
+                              onClick={() =>
+                                setLightboxState({
+                                  images: pendingPhotos.map((p) => p.dataUrl),
+                                  index: idx,
+                                })
+                              }
+                              className="w-15 h-15 object-cover rounded-xl border border-current/20 cursor-pointer hover:opacity-90 transition"
+                            />
+                            <button
+                              type="button"
+                              title={t.removePhoto}
+                              onClick={() =>
+                                setPendingPhotos((prev) => prev.filter((item) => item.id !== ph.id))
+                              }
+                              className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-black/85 text-white flex items-center justify-center shadow"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                        <span className="text-[11px] opacity-55 ml-1">
+                          {t.maxPhotosHint(pendingPhotos.length)}
+                        </span>
                       </div>
                     )}
                     <textarea
@@ -1227,7 +1373,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                           <button
                             type="button"
                             onClick={() => setPhotoMenuOpen((v) => !v)}
-                            disabled={loading || !isOnline}
+                            disabled={loading || !isOnline || pendingPhotos.length >= 10}
                             title={t.takePhoto}
                             className="w-9 h-9 rounded-xl border border-current/15 opacity-75 hover:opacity-100 disabled:opacity-35 flex items-center justify-center transition"
                           >
@@ -1281,7 +1427,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                         </button>
                         <button
                           type="submit"
-                          disabled={loading || !isOnline || (!input.trim() && !pendingPhoto)}
+                          disabled={loading || !isOnline || (!input.trim() && pendingPhotos.length === 0)}
                           className="w-9 h-9 rounded-xl bg-[#0B6E4F] hover:bg-emerald-700 disabled:opacity-40 text-white flex items-center justify-center transition"
                         >
                           <Send className="w-4 h-4" />
@@ -1311,110 +1457,243 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
               <>
                 <div className="flex-1 overflow-y-auto overflow-x-hidden px-3 sm:px-4 py-5 sm:py-6">
                   <div className="max-w-3xl mx-auto space-y-6">
-                    {messages.map((m) => (
-                      <div key={m.id} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
-                        {m.role === "user" ? (
-                          <div className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm whitespace-pre-wrap break-words space-y-2 ${cardCls}`}>
-                            {m.imageDataUrl && (
-                              // eslint-disable-next-line @next/next/no-img-element
-                              <img
-                                src={m.imageDataUrl}
-                                alt="Photo"
-                                className="max-h-52 rounded-xl object-contain"
-                              />
-                            )}
-                            <div>{m.content}</div>
-                          </div>
-                        ) : (
-                          <div className="w-full min-w-0 flex gap-2.5 sm:gap-3.5 items-start">
-                            <BrandLogo className="w-7 h-7 rounded-lg shrink-0 mt-0.5 shadow-xs" />
-                            <div className="min-w-0 flex-1 space-y-3">
-                              <div className={`prose prose-sm sm:prose-base max-w-none leading-relaxed break-words [&_pre]:overflow-x-auto [&_table]:block [&_table]:overflow-x-auto ${darkMode ? "prose-invert" : ""}`}>
-                                <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                                  {m.content || (loading ? "…" : "")}
-                                </ReactMarkdown>
+                    {messages.map((m, idx) => {
+                      const msgImages =
+                        m.images && m.images.length > 0
+                          ? m.images
+                          : m.imageDataUrl
+                            ? [m.imageDataUrl]
+                            : [];
+                      const isEditingThis = editingMsgId === m.id;
+                      return (
+                        <div key={m.id} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
+                          {m.role === "user" ? (
+                            <div className="max-w-[85%] flex flex-col items-end gap-1.5 group">
+                              <div className={`w-full rounded-2xl px-4 py-3 text-sm whitespace-pre-wrap break-words space-y-2 ${cardCls}`}>
+                                {msgImages.length > 0 && (
+                                  <div className="flex flex-wrap gap-2">
+                                    {msgImages.map((imgUrl, imgIdx) => (
+                                      // eslint-disable-next-line @next/next/no-img-element
+                                      <img
+                                        key={`${m.id}-img-${imgIdx}`}
+                                        src={imgUrl}
+                                        alt={`Photo ${imgIdx + 1}`}
+                                        onClick={() =>
+                                          setLightboxState({ images: msgImages, index: imgIdx })
+                                        }
+                                        className="h-28 w-28 sm:h-32 sm:w-32 rounded-xl object-cover border border-current/15 cursor-pointer hover:opacity-90 transition"
+                                      />
+                                    ))}
+                                  </div>
+                                )}
+                                {isEditingThis ? (
+                                  <div className="space-y-2 min-w-[220px]">
+                                    <textarea
+                                      rows={2}
+                                      autoFocus
+                                      autoCapitalize="sentences"
+                                      value={editingMsgText}
+                                      onChange={(e) => {
+                                        const v = e.target.value;
+                                        setEditingMsgText(v.length === 1 ? v.toUpperCase() : v);
+                                      }}
+                                      className={`w-full border rounded-xl px-2.5 py-1.5 text-sm resize-y focus:outline-none focus:border-[#0B6E4F] ${inputBoxCls}`}
+                                    />
+                                    <div className="flex justify-end gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingMsgId(null);
+                                          setEditingMsgText("");
+                                        }}
+                                        className="px-2.5 py-1 rounded-lg border border-current/20 text-xs opacity-75 hover:opacity-100"
+                                      >
+                                        {t.cancel}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={!editingMsgText.trim() || loading || !isOnline}
+                                        onClick={() => retryTurnAt(idx, editingMsgText.trim())}
+                                        className="px-3 py-1 rounded-lg bg-[#0B6E4F] text-white text-xs font-medium disabled:opacity-40"
+                                      >
+                                        {t.send}
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div>{m.content}</div>
+                                )}
                               </div>
-
-                              {m.content && (
-                                <div className="flex flex-wrap items-center gap-3 pt-1">
+                              {!isEditingThis && (
+                                <div className="flex items-center gap-2.5 px-1 text-[11px] opacity-60">
+                                  {m.createdAt && <span>{formatMsgTime(m.createdAt)}</span>}
                                   <button
                                     type="button"
-                                    onClick={() => toggleSpeakMessage(m)}
-                                    className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border transition ${
-                                      speakingMessageId === m.id
-                                        ? "bg-[#0B6E4F]/20 border-[#0B6E4F] text-[#10B981]"
-                                        : "border-current/15 opacity-75 hover:opacity-100"
-                                    }`}
+                                    title={t.retryMessage}
+                                    disabled={loading || !isOnline}
+                                    onClick={() => retryTurnAt(idx)}
+                                    className="p-1 rounded-md hover:bg-current/10 hover:opacity-100 disabled:opacity-30 transition"
                                   >
-                                    {speakingMessageId === m.id ? (
-                                      <>
-                                        <Square className="w-3 h-3 fill-current" />
-                                        {t.stopListen}
-                                      </>
+                                    <RotateCw className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title={t.editMessage}
+                                    disabled={loading || !isOnline}
+                                    onClick={() => {
+                                      setEditingMsgId(m.id);
+                                      setEditingMsgText(m.content);
+                                    }}
+                                    className="p-1 rounded-md hover:bg-current/10 hover:opacity-100 disabled:opacity-30 transition"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title={copiedMsgId === m.id ? t.copiedMessage : t.copyMessage}
+                                    onClick={() => copyMessageText(m.id, m.content)}
+                                    className="p-1 rounded-md hover:bg-current/10 hover:opacity-100 transition"
+                                  >
+                                    {copiedMsgId === m.id ? (
+                                      <Check className="w-3.5 h-3.5 text-[#10B981]" />
                                     ) : (
-                                      <>
-                                        <Volume2 className="w-3.5 h-3.5" />
-                                        {t.listen}
-                                      </>
+                                      <Copy className="w-3.5 h-3.5" />
                                     )}
                                   </button>
-
-                                  {m.sources && m.sources.length > 0 && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setExpandedSources((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
-                                      }
-                                      className="inline-flex items-center gap-1.5 text-xs font-medium text-[#10B981] hover:underline"
-                                    >
-                                      <BookOpen className="w-3.5 h-3.5" />
-                                      {t.sourcesTitle} ({m.sources.length})
-                                      {expandedSources[m.id] ? (
-                                        <ChevronUp className="w-3.5 h-3.5" />
-                                      ) : (
-                                        <ChevronDown className="w-3.5 h-3.5" />
-                                      )}
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-
-                              {m.sources && m.sources.length > 0 && expandedSources[m.id] && (
-                                <div className="space-y-2">
-                                  {m.sources.map((src, i) => (
-                                    <div
-                                      key={`${src.label}-${i}`}
-                                      className={`p-3.5 rounded-2xl border text-xs space-y-1.5 ${cardCls}`}
-                                    >
-                                      <div className="flex items-center justify-between gap-2">
-                                        <span className="font-semibold text-[#10B981]">
-                                          {src.label}
-                                          {src.is_cross_ref && (
-                                            <span className="ml-2 px-1.5 py-0.5 text-[10px] rounded bg-amber-500/15 text-amber-400">
-                                              {t.crossRefBadge}
-                                            </span>
-                                          )}
-                                        </span>
-                                        <button
-                                          onClick={() => openArticle(src)}
-                                          className="text-[11px] opacity-70 hover:opacity-100 underline"
-                                        >
-                                          {t.readFullArticle}
-                                        </button>
-                                      </div>
-                                      {src.ctx && <div className="text-[11px] opacity-55">{src.ctx}</div>}
-                                      <p className="opacity-85 whitespace-pre-wrap leading-relaxed line-clamp-4">
-                                        {src.text}
-                                      </p>
-                                    </div>
-                                  ))}
                                 </div>
                               )}
                             </div>
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                          ) : (
+                            <div className="w-full min-w-0 flex gap-2.5 sm:gap-3.5 items-start">
+                              <BrandLogo className="w-7 h-7 rounded-lg shrink-0 mt-0.5 shadow-xs" />
+                              <div className="min-w-0 flex-1 space-y-2.5">
+                                <div className={`prose prose-sm sm:prose-base max-w-none leading-relaxed break-words [&_pre]:overflow-x-auto [&_table]:block [&_table]:overflow-x-auto ${darkMode ? "prose-invert" : ""}`}>
+                                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                                    {m.content || (loading ? "…" : "")}
+                                  </ReactMarkdown>
+                                </div>
+
+                                {m.content && (
+                                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                    <button
+                                      type="button"
+                                      title={copiedMsgId === m.id ? t.copiedMessage : t.copyMessage}
+                                      onClick={() => copyMessageText(m.id, m.content)}
+                                      className="p-1.5 rounded-lg opacity-65 hover:opacity-100 hover:bg-current/10 transition"
+                                    >
+                                      {copiedMsgId === m.id ? (
+                                        <Check className="w-3.5 h-3.5 text-[#10B981]" />
+                                      ) : (
+                                        <Copy className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title={speakingMessageId === m.id ? t.stopListen : t.listen}
+                                      onClick={() => toggleSpeakMessage(m)}
+                                      className={`p-1.5 rounded-lg transition ${
+                                        speakingMessageId === m.id
+                                          ? "bg-[#0B6E4F]/20 text-[#10B981] opacity-100"
+                                          : "opacity-65 hover:opacity-100 hover:bg-current/10"
+                                      }`}
+                                    >
+                                      {speakingMessageId === m.id ? (
+                                        <Square className="w-3.5 h-3.5 fill-current" />
+                                      ) : (
+                                        <Volume2 className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title={t.likeResponse}
+                                      onClick={() => toggleFeedback(m.id, "up")}
+                                      className={`p-1.5 rounded-lg transition ${
+                                        m.feedback === "up"
+                                          ? "text-[#10B981] bg-[#0B6E4F]/15 opacity-100"
+                                          : "opacity-65 hover:opacity-100 hover:bg-current/10"
+                                      }`}
+                                    >
+                                      <ThumbsUp className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title={t.dislikeResponse}
+                                      onClick={() => toggleFeedback(m.id, "down")}
+                                      className={`p-1.5 rounded-lg transition ${
+                                        m.feedback === "down"
+                                          ? "text-rose-400 bg-rose-500/15 opacity-100"
+                                          : "opacity-65 hover:opacity-100 hover:bg-current/10"
+                                      }`}
+                                    >
+                                      <ThumbsDown className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title={t.retryMessage}
+                                      disabled={loading || !isOnline}
+                                      onClick={() => retryTurnAt(idx)}
+                                      className="p-1.5 rounded-lg opacity-65 hover:opacity-100 hover:bg-current/10 disabled:opacity-30 transition"
+                                    >
+                                      <RotateCw className="w-3.5 h-3.5" />
+                                    </button>
+
+                                    {m.sources && m.sources.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedSources((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
+                                        }
+                                        className="ml-2 inline-flex items-center gap-1.5 text-xs font-medium text-[#10B981] hover:underline"
+                                      >
+                                        <BookOpen className="w-3.5 h-3.5" />
+                                        {t.sourcesTitle} ({m.sources.length})
+                                        {expandedSources[m.id] ? (
+                                          <ChevronUp className="w-3.5 h-3.5" />
+                                        ) : (
+                                          <ChevronDown className="w-3.5 h-3.5" />
+                                        )}
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+
+                                {m.sources && m.sources.length > 0 && expandedSources[m.id] && (
+                                  <div className="space-y-2">
+                                    {m.sources.map((src, i) => (
+                                      <div
+                                        key={`${src.label}-${i}`}
+                                        className={`p-3.5 rounded-2xl border text-xs space-y-1.5 ${cardCls}`}
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="font-semibold text-[#10B981]">
+                                            {src.label}
+                                            {src.is_cross_ref && (
+                                              <span className="ml-2 px-1.5 py-0.5 text-[10px] rounded bg-amber-500/15 text-amber-400">
+                                                {t.crossRefBadge}
+                                              </span>
+                                            )}
+                                          </span>
+                                          <button
+                                            onClick={() => openArticle(src)}
+                                            className="text-[11px] opacity-70 hover:opacity-100 underline"
+                                          >
+                                            {t.readFullArticle}
+                                          </button>
+                                        </div>
+                                        {src.ctx && <div className="text-[11px] opacity-55">{src.ctx}</div>}
+                                        <p className="opacity-85 whitespace-pre-wrap leading-relaxed line-clamp-4">
+                                          {src.text}
+                                        </p>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                     {statusMsg && <div className="text-xs text-[#10B981] animate-pulse pl-10">{statusMsg}</div>}
                     <div ref={endRef} />
                   </div>
@@ -1425,24 +1704,37 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                     {voiceError && (
                       <p className="text-xs text-center text-amber-400">{voiceError}</p>
                     )}
-                    {pendingPhoto && (
-                      <div className="flex items-center gap-2 px-1">
-                        <div className="relative">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={pendingPhoto.dataUrl}
-                            alt="Photo"
-                            className="w-14 h-14 object-cover rounded-xl border border-current/20"
-                          />
-                          <button
-                            type="button"
-                            title={t.removePhoto}
-                            onClick={() => setPendingPhoto(null)}
-                            className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-black/80 text-white flex items-center justify-center text-xs"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </div>
+                    {pendingPhotos.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 px-1">
+                        {pendingPhotos.map((ph, idx) => (
+                          <div key={ph.id} className="relative">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={ph.dataUrl}
+                              alt={`Photo ${idx + 1}`}
+                              onClick={() =>
+                                setLightboxState({
+                                  images: pendingPhotos.map((p) => p.dataUrl),
+                                  index: idx,
+                                })
+                              }
+                              className="w-14 h-14 object-cover rounded-xl border border-current/20 cursor-pointer hover:opacity-90 transition"
+                            />
+                            <button
+                              type="button"
+                              title={t.removePhoto}
+                              onClick={() =>
+                                setPendingPhotos((prev) => prev.filter((item) => item.id !== ph.id))
+                              }
+                              className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-black/85 text-white flex items-center justify-center shadow"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                        <span className="text-[11px] opacity-55 ml-1">
+                          {t.maxPhotosHint(pendingPhotos.length)}
+                        </span>
                       </div>
                     )}
                     <form
@@ -1491,7 +1783,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                             <button
                               type="button"
                               onClick={() => setPhotoMenuOpen((v) => !v)}
-                              disabled={loading || !isOnline}
+                              disabled={loading || !isOnline || pendingPhotos.length >= 10}
                               title={t.takePhoto}
                               className="p-2 rounded-xl border border-current/15 opacity-75 hover:opacity-100 disabled:opacity-35 transition"
                             >
@@ -1545,7 +1837,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                           </button>
                           <button
                             type="submit"
-                            disabled={loading || !isOnline || (!input.trim() && !pendingPhoto)}
+                            disabled={loading || !isOnline || (!input.trim() && pendingPhotos.length === 0)}
                             className="p-2 rounded-xl bg-[#0B6E4F] hover:bg-emerald-700 disabled:opacity-40 text-white transition"
                           >
                             <Send className="w-4 h-4" />
@@ -1574,9 +1866,70 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
         ref={galleryInputRef}
         type="file"
         accept="image/*"
+        multiple
         onChange={handlePhotoCaptured}
         className="hidden"
       />
+
+      {lightboxState && lightboxState.images[lightboxState.index] && (
+        <div
+          onClick={() => setLightboxState(null)}
+          className="fixed inset-0 z-50 bg-black/88 flex items-center justify-center p-4"
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxState(null)}
+            className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          {lightboxState.images.length > 1 && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setLightboxState((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          index: (prev.index - 1 + prev.images.length) % prev.images.length,
+                        }
+                      : null
+                  );
+                }}
+                className="absolute left-3 sm:left-6 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setLightboxState((prev) =>
+                    prev ? { ...prev, index: (prev.index + 1) % prev.images.length } : null
+                  );
+                }}
+                className="absolute right-3 sm:right-6 w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+            </>
+          )}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={lightboxState.images[lightboxState.index]}
+            alt="Photo"
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[86vh] max-w-[92vw] rounded-2xl object-contain shadow-2xl"
+          />
+          {lightboxState.images.length > 1 && (
+            <span className="absolute bottom-5 text-xs text-white/80 bg-black/50 px-3 py-1 rounded-full">
+              {lightboxState.index + 1} / {lightboxState.images.length}
+            </span>
+          )}
+        </div>
+      )}
 
       {shareModal && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
@@ -1679,24 +2032,9 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
               <BirthDatePicker
                 value={profileDob}
                 onChange={setProfileDob}
-                lang={profileLang}
+                lang={lang}
                 className={inputBoxCls}
               />
-            </div>
-            <div>
-              <label className="block text-xs opacity-70 mb-1">{t.languageLabel}</label>
-              <select
-                value={profileLang}
-                onChange={(e) => setProfileLang(e.target.value as AppLang)}
-                className={`w-full border rounded-xl px-3 py-2 text-sm ${inputBoxCls}`}
-              >
-                <option value="fr" className="text-black">
-                  Français
-                </option>
-                <option value="en" className="text-black">
-                  English
-                </option>
-              </select>
             </div>
             {settingsError && (
               <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg p-2.5">

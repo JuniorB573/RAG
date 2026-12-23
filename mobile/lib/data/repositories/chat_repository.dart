@@ -73,6 +73,7 @@ class ChatRepository {
     String lang = 'fr',
     String? imageBase64,
     String? imageMime,
+    List<String> imagesBase64 = const [],
     required List<ChatMessage> history,
   }) async* {
     try {
@@ -90,6 +91,7 @@ class ChatRepository {
         lang: lang,
         imageBase64: imageBase64,
         imageMime: imageMime,
+        imagesBase64: imagesBase64,
         history: apiHistory,
       )) {
         final type = ev['type']?.toString() ?? '';

@@ -118,6 +118,7 @@ export async function streamChat(
     lang?: AppLang;
     image_base64?: string | null;
     image_mime?: string | null;
+    images?: Array<{ base64: string; mime: string }>;
     history: Array<{ role: "user" | "assistant"; content: string }>;
   },
   handlers: StreamHandlers
@@ -140,6 +141,7 @@ export async function streamChat(
         lang,
         image_base64: params.image_base64 || null,
         image_mime: params.image_mime || null,
+        images: params.images || [],
         history: params.history,
       }),
     });

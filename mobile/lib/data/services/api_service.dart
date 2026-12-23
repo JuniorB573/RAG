@@ -138,19 +138,28 @@ class ApiService {
     String lang = 'fr',
     String? imageBase64,
     String? imageMime,
+    List<String> imagesBase64 = const [],
     required List<Map<String, String>> history,
   }) async* {
     final client = http.Client();
     try {
       final req = http.Request('POST', Uri.parse('$_baseUrl/api/chat/stream'));
       req.headers['Content-Type'] = 'application/json';
+      final allImgs = imagesBase64.isNotEmpty
+          ? imagesBase64
+          : (imageBase64 != null && imageBase64.isNotEmpty ? [imageBase64] : const <String>[]);
       req.body = jsonEncode({
         'question': question,
         'provider_mode': mode.name,
         'law_filter': lawFilter,
         'lang': lang,
-        'image_base64': ?imageBase64,
-        'image_mime': ?imageMime,
+        if (allImgs.isNotEmpty) 'image_base64': allImgs.first,
+        if (allImgs.isNotEmpty) 'image_mime': imageMime ?? 'image/jpeg',
+        if (allImgs.isNotEmpty)
+          'images': [
+            for (final b64 in allImgs.take(10))
+              {'base64': b64, 'mime': imageMime ?? 'image/jpeg'},
+          ],
         'history': history,
       });
 
@@ -232,7 +241,7 @@ class ApiService {
         final d = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
         final id = (d['share_id'] ?? '').toString().trim();
         if (id.isNotEmpty) {
-          return '$_webOrigin/share/${Uri.encodeComponent(id)}';
+          return '$_webOrigin/s/${Uri.encodeComponent(id)}';
         }
       }
     } catch (_) {}
@@ -243,28 +252,26 @@ class ApiService {
       'a': authorName,
       'c': DateTime.now().toUtc().toIso8601String(),
       'm': [
-        for (final m in messages.take(35))
+        for (final m in messages.take(20))
           if (m.content.trim().isNotEmpty)
             {
               'i': m.id,
               'r': m.role,
-              'c': m.content,
+              'c': m.content.length > 1000 ? m.content.substring(0, 1000) : m.content,
               if (m.sources.isNotEmpty)
                 's': [
-                  for (final s in m.sources.take(5))
+                  for (final s in m.sources.take(3))
                     {
                       'label': s.label,
                       'loi': s.loi,
                       'article': s.article,
-                      'ctx': s.ctx,
-                      'text': s.text.length > 700 ? s.text.substring(0, 700) : s.text,
-                      'is_cross_ref': s.isCrossRef,
+                      'text': '',
                     },
                 ],
             },
       ],
     };
     final encoded = base64UrlEncode(utf8.encode(jsonEncode(payload))).replaceAll('=', '');
-    return '$_webOrigin/share/local?d=$encoded';
+    return '$_webOrigin/s/local?d=$encoded';
   }
 }

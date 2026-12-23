@@ -10,4 +10,6 @@ uvicorn[standard]>=0.30.0
 pydantic>=2.7.0
 python-dotenv>=1.0.0
 pypdf>=4.0.0
+pillow>=10.0.0
+pytesseract>=0.3.10
 pytest>=8.0.0

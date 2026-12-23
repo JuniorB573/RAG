@@ -105,6 +105,11 @@ class HistoryTurn(BaseModel):
     content: str
 
 
+class ImageAttachment(BaseModel):
+    base64: str = Field(..., max_length=4_500_000)
+    mime: str = Field(default="image/jpeg", max_length=64)
+
+
 class ChatRequest(BaseModel):
     question: str = Field(default="", max_length=2000)
     provider_mode: str = Field(default="online", pattern="^(auto|online|offline)$")
@@ -113,6 +118,7 @@ class ChatRequest(BaseModel):
     lang: str = Field(default="fr", pattern="^(fr|en)$")
     image_base64: str | None = Field(default=None, max_length=4_500_000)
     image_mime: str | None = Field(default=None, max_length=64)
+    images: list[ImageAttachment] = Field(default_factory=list, max_length=10)
     history: list[HistoryTurn] = Field(default_factory=list)
 
 
@@ -275,10 +281,11 @@ def get_article(loi: str, article: str):
 
 @app.post("/api/chat")
 def chat_sync(req: ChatRequest):
-    if not req.question.strip() and not req.image_base64:
+    if not req.question.strip() and not req.image_base64 and not req.images:
         raise HTTPException(status_code=422, detail="Question ou photo requise.")
     idx = _get_index()
     history_dicts = [m.model_dump() for m in req.history]
+    images_dicts = [img.model_dump() for img in req.images]
     return answer(
         idx,
         req.question,
@@ -289,15 +296,17 @@ def chat_sync(req: ChatRequest):
         lang=req.lang,
         image_base64=req.image_base64,
         image_mime=req.image_mime,
+        images=images_dicts,
     )
 
 
 @app.post("/api/chat/stream")
 def chat_stream(req: ChatRequest):
-    if not req.question.strip() and not req.image_base64:
+    if not req.question.strip() and not req.image_base64 and not req.images:
         raise HTTPException(status_code=422, detail="Question ou photo requise.")
     idx = _get_index()
     history_dicts = [m.model_dump() for m in req.history]
+    images_dicts = [img.model_dump() for img in req.images]
 
     def event_generator():
         try:
@@ -311,6 +320,7 @@ def chat_stream(req: ChatRequest):
                 lang=req.lang,
                 image_base64=req.image_base64,
                 image_mime=req.image_mime,
+                images=images_dicts,
             ):
                 yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
         except Exception as exc:

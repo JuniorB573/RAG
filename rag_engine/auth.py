@@ -372,7 +372,17 @@ def create_shared_conversation(
     if not clean_msgs:
         raise ValueError("La discussion ne contient aucun message à partager.")
 
-    share_id = secrets.token_urlsafe(9)
+    for _ in range(5):
+        share_id = secrets.token_urlsafe(5)
+        with _conn(db_path) as con_chk:
+            exists = con_chk.execute(
+                "SELECT 1 FROM shared_conversations WHERE id = ?",
+                (share_id,),
+            ).fetchone()
+        if not exists:
+            break
+    else:
+        share_id = secrets.token_urlsafe(7)
     clean_title = (title or "CodeNum BJ").strip()[:120] or "CodeNum BJ"
     lang_clean = _normalize_lang(lang)
     author_clean = (author_name or "").strip()[:80]

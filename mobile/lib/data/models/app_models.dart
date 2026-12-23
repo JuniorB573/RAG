@@ -117,8 +117,11 @@ class ChatMessage {
     required this.id,
     required this.role,
     required this.content,
+    this.createdAt,
+    this.feedback,
     this.sources = const [],
     this.imageBase64,
+    this.images = const [],
     this.provider,
     this.model,
     this.latencyS,
@@ -128,17 +131,27 @@ class ChatMessage {
   final String id;
   final String role;
   final String content;
+  final int? createdAt;
+  final String? feedback; // 'up' | 'down' | null
   final List<SourceItem> sources;
   final String? imageBase64;
+  final List<String> images;
   final String? provider;
   final String? model;
   final double? latencyS;
   final bool refused;
 
+  List<String> get allImages =>
+      images.isNotEmpty ? images : (imageBase64 != null && imageBase64!.isNotEmpty ? [imageBase64!] : const []);
+
   ChatMessage copyWith({
     String? content,
+    int? createdAt,
+    String? feedback,
+    bool clearFeedback = false,
     List<SourceItem>? sources,
     String? imageBase64,
+    List<String>? images,
     String? provider,
     String? model,
     double? latencyS,
@@ -148,8 +161,11 @@ class ChatMessage {
       id: id,
       role: role,
       content: content ?? this.content,
+      createdAt: createdAt ?? this.createdAt,
+      feedback: clearFeedback ? null : (feedback ?? this.feedback),
       sources: sources ?? this.sources,
       imageBase64: imageBase64 ?? this.imageBase64,
+      images: images ?? this.images,
       provider: provider ?? this.provider,
       model: model ?? this.model,
       latencyS: latencyS ?? this.latencyS,
@@ -161,10 +177,16 @@ class ChatMessage {
         id: (json['id'] ?? '').toString(),
         role: (json['role'] ?? 'user').toString(),
         content: (json['content'] ?? '').toString(),
+        createdAt: json['createdAt'] is num ? (json['createdAt'] as num).toInt() : null,
+        feedback: json['feedback']?.toString(),
         sources: (json['sources'] as List<dynamic>? ?? [])
             .map((e) => SourceItem.fromJson(e as Map<String, dynamic>))
             .toList(),
         imageBase64: json['image_base64']?.toString(),
+        images: (json['images'] as List<dynamic>? ?? [])
+            .map((e) => e.toString())
+            .where((s) => s.isNotEmpty)
+            .toList(),
         provider: json['provider']?.toString(),
         model: json['model']?.toString(),
         latencyS: json['latency_s'] is num
@@ -177,8 +199,11 @@ class ChatMessage {
         'id': id,
         'role': role,
         'content': content,
+        if (createdAt != null) 'createdAt': createdAt,
+        if (feedback != null) 'feedback': feedback,
         'sources': sources.map((s) => s.toJson()).toList(),
         'image_base64': imageBase64,
+        if (images.isNotEmpty) 'images': images,
         'provider': provider,
         'model': model,
         'latency_s': latencyS,

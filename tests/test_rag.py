@@ -283,7 +283,18 @@ def test_fastapi_endpoints(tmp_path, monkeypatch):
         )
         assert created_share.status_code == 200
         sid = created_share.json()["share_id"]
+        assert len(sid) <= 10
         fetched_share = client.get(f"/api/share/{sid}")
         assert fetched_share.status_code == 200
         assert fetched_share.json()["title"] == "Harcèlement en ligne"
         assert len(fetched_share.json()["messages"]) == 2
+
+
+def test_photo_ocr_and_analysis_fallback(monkeypatch):
+    import rag_engine.llm_router as router_mod
+
+    monkeypatch.setattr(router_mod, "_ocr_image_bytes", lambda _b: "Article 550 harcelement electronique")
+    monkeypatch.setattr(router_mod, "_has_internet", lambda: False)
+    q, vis = router_mod._analyze_photo_for_rag((b"fakeimg", "image/jpeg"), "Analyse cette photo")
+    assert "Article 550" in q
+    assert "Texte OCR extrait" in vis

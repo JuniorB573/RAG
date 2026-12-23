@@ -127,30 +127,91 @@ class ChatViewModel extends ChangeNotifier {
     }
   }
 
+  Future<void> toggleFeedback(String messageId, String value) async {
+    _messages = [
+      for (final m in _messages)
+        if (m.id == messageId)
+          m.feedback == value
+              ? m.copyWith(clearFeedback: true)
+              : m.copyWith(feedback: value)
+        else
+          m,
+    ];
+    if (_messages.isNotEmpty) {
+      await _syncActiveThread(_messages.first.content);
+    }
+    notifyListeners();
+  }
+
+  Future<void> retryTurnAt(
+    int index, {
+    String? overrideContent,
+    String lang = 'fr',
+    VoidCallback? onNetworkFailure,
+    VoidCallback? onAbortedRestore,
+  }) async {
+    if (_loading || index < 0 || index >= _messages.length) return;
+    var userIdx = index;
+    if (_messages[userIdx].role == 'assistant') {
+      userIdx -= 1;
+      while (userIdx >= 0 && _messages[userIdx].role != 'user') {
+        userIdx -= 1;
+      }
+    }
+    if (userIdx < 0 || userIdx >= _messages.length) return;
+    final userMsg = _messages[userIdx];
+    final promptText = (overrideContent ?? userMsg.content).trim();
+    final imgs = userMsg.allImages;
+    if (promptText.isEmpty && imgs.isEmpty) return;
+
+    final baseMessages = _messages.sublist(0, userIdx);
+    await sendQuestion(
+      promptText,
+      lang: lang,
+      imagesBase64: imgs,
+      baseMessages: baseMessages,
+      onNetworkFailure: onNetworkFailure,
+      onAbortedRestore: onAbortedRestore,
+    );
+  }
+
   Future<void> sendQuestion(
     String rawQuestion, {
     String lang = 'fr',
     String? imageBase64,
     String? imageMime,
+    List<String> imagesBase64 = const [],
+    List<ChatMessage>? baseMessages,
     VoidCallback? onNetworkFailure,
     VoidCallback? onAbortedRestore,
   }) async {
     final q = rawQuestion.trim();
-    if ((q.isEmpty && (imageBase64 == null || imageBase64.isEmpty)) || _loading) return;
+    final allImages = imagesBase64.isNotEmpty
+        ? imagesBase64.take(10).toList()
+        : (imageBase64 != null && imageBase64.isNotEmpty ? [imageBase64] : const <String>[]);
+    if ((q.isEmpty && allImages.isEmpty) || _loading) return;
 
     _activeThreadId ??= 'conv-${DateTime.now().millisecondsSinceEpoch}';
 
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
     final userMsg = ChatMessage(
-      id: 'u-${DateTime.now().millisecondsSinceEpoch}',
+      id: 'u-$nowMs',
       role: 'user',
       content: q,
-      imageBase64: imageBase64,
+      createdAt: nowMs,
+      imageBase64: allImages.isNotEmpty ? allImages.first : null,
+      images: allImages,
     );
-    final assistantId = 'a-${DateTime.now().millisecondsSinceEpoch}';
-    final placeholder = ChatMessage(id: assistantId, role: 'assistant', content: '');
+    final assistantId = 'a-${nowMs + 1}';
+    final placeholder = ChatMessage(
+      id: assistantId,
+      role: 'assistant',
+      content: '',
+      createdAt: nowMs + 1,
+    );
 
-    final historySnapshot = List<ChatMessage>.from(_messages);
-    _messages = [..._messages, userMsg, placeholder];
+    final historySnapshot = List<ChatMessage>.from(baseMessages ?? _messages);
+    _messages = [...historySnapshot, userMsg, placeholder];
     _loading = true;
     _statusMessage = lang == 'en' ? 'Analyzing legal texts…' : 'Analyse des textes…';
     notifyListeners();
@@ -164,8 +225,9 @@ class ChatViewModel extends ChangeNotifier {
       mode: ProviderMode.online,
       lawFilter: _lawFilter,
       lang: lang,
-      imageBase64: imageBase64,
-      imageMime: imageMime,
+      imageBase64: allImages.isNotEmpty ? allImages.first : null,
+      imageMime: imageMime ?? (allImages.isNotEmpty ? 'image/jpeg' : null),
+      imagesBase64: allImages,
       history: historySnapshot,
     )) {
       if (ev.type == 'status') {
@@ -185,6 +247,7 @@ class ChatViewModel extends ChangeNotifier {
             content: p.answer.isNotEmpty ? p.answer : acc,
             sources: p.sources.isNotEmpty ? p.sources : sourcesBuf,
             refused: p.refused,
+            createdAt: DateTime.now().millisecondsSinceEpoch,
           ),
         );
       } else if (ev.type == 'cancelled') {

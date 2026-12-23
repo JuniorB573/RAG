@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import io
 import json
 import os
 import re
@@ -227,17 +228,41 @@ def _decode_image(image_base64: str | None, image_mime: str | None) -> tuple[byt
         return None
 
 
+def _decode_images(
+    image_base64: str | None,
+    image_mime: str | None,
+    images: list[dict] | None = None,
+) -> list[tuple[bytes, str]]:
+    out: list[tuple[bytes, str]] = []
+    if images:
+        for item in images[:10]:
+            if isinstance(item, dict):
+                decoded = _decode_image(item.get("base64"), item.get("mime"))
+                if decoded is not None:
+                    out.append(decoded)
+    if not out and image_base64:
+        decoded = _decode_image(image_base64, image_mime)
+        if decoded is not None:
+            out.append(decoded)
+    return out[:10]
+
+
 def _stream_gemini(
     prompt: str,
     system: str | None = None,
     temperature: float | None = None,
     max_tokens: int | None = None,
     image_data: tuple[bytes, str] | None = None,
+    images_data: list[tuple[bytes, str]] | None = None,
 ) -> Iterator[tuple[str, dict | None]]:
     """Streame les tokens Gemini. Utilise le cache si déjà présent (texte seul)."""
+    all_images = list(images_data or [])
+    if not all_images and image_data is not None:
+        all_images = [image_data]
+
     temp = CONFIG["TEMPERATURE"] if temperature is None else temperature
     mx = max_tokens or CONFIG["MAX_OUTPUT_TOKENS"]
-    cfile = _cache_file(CONFIG["LLM_MODEL"], system, prompt, temp, mx) if image_data is None else None
+    cfile = _cache_file(CONFIG["LLM_MODEL"], system, prompt, temp, mx) if not all_images else None
     if USE_CACHE and cfile is not None and cfile.exists():
         rec = json.loads(cfile.read_text(encoding="utf-8"))
         stats = {**rec["stats"], "cached": True, "provider": "gemini"}
@@ -248,8 +273,8 @@ def _stream_gemini(
 
     cfg = types.GenerateContentConfig(system_instruction=system, temperature=temp, max_output_tokens=mx)
     contents: object = (
-        [types.Part.from_bytes(data=image_data[0], mime_type=image_data[1]), prompt]
-        if image_data is not None
+        [types.Part.from_bytes(data=b, mime_type=m) for b, m in all_images] + [prompt]
+        if all_images
         else prompt
     )
     models = [CONFIG["LLM_MODEL"]] + [m for m in CONFIG.get("LLM_FALLBACKS", []) if m != CONFIG["LLM_MODEL"]]
@@ -597,38 +622,106 @@ RULES:
 Keep your reply natural and concise in English (3-5 sentences max)."""
 
 
-def _extract_photo_legal_query(image_data: tuple[bytes, str], user_question: str) -> str:
-    """Extrait quelques mots-clés juridiques de la photo pour interroger le corpus béninois."""
+def _ocr_image_bytes(image_bytes: bytes) -> str:
+    """Extrait le texte visible d'une photo via OCR local (Tesseract + Pillow)."""
+    if not image_bytes:
+        return ""
+    try:
+        from PIL import Image, ImageOps
+        import pytesseract
+
+        img = Image.open(io.BytesIO(image_bytes))
+        img = ImageOps.exif_transpose(img)
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        gray = ImageOps.autocontrast(img.convert("L"))
+        try:
+            text = pytesseract.image_to_string(gray, lang="fra+eng", config="--psm 6")
+        except Exception:
+            text = pytesseract.image_to_string(gray, config="--psm 6")
+        cleaned = re.sub(r"[ \t]+", " ", text or "")
+        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+        return cleaned[:3500]
+    except Exception:
+        return ""
+
+
+def _analyze_photo_for_rag(
+    image_data: tuple[bytes, str] | list[tuple[bytes, str]],
+    user_question: str,
+    is_en: bool = False,
+) -> tuple[str, str]:
+    """Combine OCR local (Tesseract) et Vision multimodale sur 1 à 10 photos."""
+    all_images = [image_data] if isinstance(image_data, tuple) else list(image_data)
+    if not all_images:
+        return user_question, ""
+
+    ocr_chunks: list[str] = []
+    for idx_img, (raw_bytes, _mime) in enumerate(all_images[:10], start=1):
+        txt_ocr = _ocr_image_bytes(raw_bytes)
+        if txt_ocr:
+            prefix = f"[Photo {idx_img}] " if len(all_images) > 1 else ""
+            ocr_chunks.append(f"{prefix}{txt_ocr[:1200]}")
+    ocr_text = "\n".join(ocr_chunks).strip()
+
+    visual_parts: list[str] = []
+    if ocr_text:
+        visual_parts.append(f"Texte OCR extrait : {ocr_text[:2200]}")
+
     try:
         from google.genai import types
 
+        ocr_hint = f"\nTexte déjà détecté par OCR local :\n{ocr_text[:2200]}\n" if ocr_text else ""
         prompt = (
-            "Observe cette photo et la question utilisateur ci-dessous. "
-            "Si l'image montre du texte juridique, un message, une capture d'écran, un document ou une situation liée au numérique, "
-            "écris une courte requête de recherche (10 à 20 mots max) en français décrivant les concepts juridiques ou numéros d'articles visibles. "
-            "Si l'image n'a aucun rapport avec le droit ou le numérique (ex. selfie, paysage, objet ordinaire), réponds exactement : HORS_SUJET.\n"
-            f"Question utilisateur : {user_question}"
+            f"Tu analyses {len(all_images)} image(s) envoyée(s) à un assistant juridique spécialisé en droit béninois (Code du numérique Loi 2017-20, Loi 2020-35, Code pénal 2018-16).\n"
+            f"Question de l'utilisateur : {user_question}\n"
+            f"{ocr_hint}\n"
+            "TÂCHE :\n"
+            "1) Résume fidèlement ce que montrent la ou les images et complète/corrige le texte lisible (capture WhatsApp/SMS/réseaux sociaux, document officiel, contrat, mise en demeure, photo de personne publiée sans accord, montant, infraction).\n"
+            "2) Sur la dernière ligne commençant EXACTEMENT par REQUETE:, écris 10 à 25 mots-clés juridiques en français pour rechercher les articles applicables, OU écris REQUETE: HORS_SUJET uniquement si l'image et la question sont totalement hors du droit et du numérique."
         )
-        cfg = types.GenerateContentConfig(temperature=0.0, max_output_tokens=80)
+        cfg = types.GenerateContentConfig(temperature=0.0, max_output_tokens=420)
         models = [CONFIG["LLM_MODEL"]] + [m for m in CONFIG.get("LLM_FALLBACKS", []) if m != CONFIG["LLM_MODEL"]]
+        parts = [types.Part.from_bytes(data=b, mime_type=m) for b, m in all_images[:10]]
         for model in models:
             if model in _DEAD_MODELS:
                 continue
             try:
                 r = get_client().models.generate_content(
                     model=model,
-                    contents=[types.Part.from_bytes(data=image_data[0], mime_type=image_data[1]), prompt],
+                    contents=parts + [prompt],
                     config=cfg,
                 )
                 txt = (r.text or "").strip()
-                if txt and "HORS_SUJET" not in txt.upper():
-                    return f"{user_question} {txt}".strip()
-                return user_question
+                if not txt:
+                    continue
+                vision_lines: list[str] = []
+                query_part = ""
+                for line in txt.splitlines():
+                    if line.strip().upper().startswith("REQUETE:"):
+                        query_part = line.split(":", 1)[1].strip()
+                    else:
+                        vision_lines.append(line.strip())
+                vision_summary = " ".join(l for l in vision_lines if l).strip()
+                if vision_summary:
+                    visual_parts.append(f"Analyse visuelle : {vision_summary}")
+                combined_visual = " | ".join(visual_parts)
+                if query_part and "HORS_SUJET" not in query_part.upper():
+                    combined_q = f"{user_question} {query_part} {ocr_text[:500]}".strip()
+                    return combined_q, combined_visual
+                return f"{user_question} {ocr_text[:500]}".strip(), combined_visual
             except Exception:
                 continue
     except Exception:
         pass
-    return user_question
+
+    fallback_q = f"{user_question} {ocr_text[:700]}".strip() if ocr_text else user_question
+    return fallback_q, " | ".join(visual_parts)
+
+
+def _extract_photo_legal_query(image_data: tuple[bytes, str], user_question: str) -> str:
+    combined, _ = _analyze_photo_for_rag(image_data, user_question)
+    return combined
 
 
 def stream_answer(
@@ -644,6 +737,7 @@ def stream_answer(
     lang: str = "fr",
     image_base64: str | None = None,
     image_mime: str | None = None,
+    images: list[dict] | None = None,
 ) -> Iterator[dict]:
     """Générateur d'événements pour streaming SSE : status, sources, token, done."""
     t0 = time.time()
@@ -652,11 +746,11 @@ def stream_answer(
     refusal_msg = REFUSAL_EN if is_en else REFUSAL
     pmode = (provider_mode or CONFIG["PROVIDER_MODE"]).lower()
     offline_flag = pmode == "offline"
-    image_data = _decode_image(image_base64, image_mime)
+    images_data = _decode_images(image_base64, image_mime, images)
     clean_question = (question or "").strip() or (
-        "Analyze this photo under Benin digital law and the Penal Code."
+        "Analyze these photos under Benin digital law and the Penal Code."
         if is_en
-        else "Analyse cette photo selon le droit du numérique et le Code pénal du Bénin."
+        else "Analyse ces photos selon le droit du numérique et le Code pénal du Bénin."
     )
 
     yield {
@@ -666,8 +760,20 @@ def stream_answer(
     }
 
     search_question = clean_question
-    if image_data is not None and pmode in ("auto", "online") and _has_internet():
-        search_question = _extract_photo_legal_query(image_data, clean_question)
+    visual_summary = ""
+    if images_data:
+        if pmode in ("auto", "online") and _has_internet():
+            search_question, visual_summary = _analyze_photo_for_rag(
+                images_data,
+                clean_question,
+                is_en=is_en,
+            )
+        else:
+            ocr_parts = [_ocr_image_bytes(b) for b, _ in images_data]
+            ocr_only = "\n".join(p for p in ocr_parts if p).strip()
+            if ocr_only:
+                search_question = f"{clean_question} {ocr_only[:700]}".strip()
+                visual_summary = f"Texte OCR extrait : {ocr_only[:1800]}"
 
     variants, sources, retrieval_strategy = select_sources(
         idx,
@@ -693,15 +799,20 @@ def stream_answer(
             if has_key and _has_internet():
                 try:
                     off_sys = _OFFTOPIC_SYSTEM_EN if is_en else _OFFTOPIC_SYSTEM_FR
-                    off_prompt = f"{_format_history_block(history)}MESSAGE UTILISATEUR : {clean_question}"
+                    photo_ctx = (
+                        f"\nPHOTO(S) DÉTECTÉE(S) : {visual_summary or 'Des images sont jointes : commente-les brièvement avant de recentrer sur le droit béninois.'}\n"
+                        if images_data
+                        else ""
+                    )
+                    off_prompt = f"{_format_history_block(history)}{photo_ctx}MESSAGE UTILISATEUR : {clean_question}"
                     acc = []
                     meta = {}
                     for piece, stats in _stream_gemini(
                         off_prompt,
                         system=off_sys,
                         temperature=0.5,
-                        max_tokens=300,
-                        image_data=image_data,
+                        max_tokens=340,
+                        images_data=images_data,
                     ):
                         if piece:
                             acc.append(piece)
@@ -739,7 +850,31 @@ def stream_answer(
         }
         return
 
-    prompt = _build_prompt(clean_question, sources, history=history)
+    prompt_question = clean_question
+    if images_data:
+        photo_note = (
+            f"Note visuelle & OCR extraite des photos jointes : {visual_summary}\n"
+            if visual_summary
+            else ""
+        )
+        if is_en:
+            prompt_question = (
+                f"{clean_question}\n\n"
+                f"[INSTRUCTION FOR {len(images_data)} ATTACHED PHOTO(S)]: Examine every attached image carefully "
+                "(read any visible text, message, document, or scene), briefly state what you observe, "
+                "and answer using ONLY the Benin legal texts in CONTEXT.\n"
+                f"{photo_note}"
+            ).strip()
+        else:
+            prompt_question = (
+                f"{clean_question}\n\n"
+                f"[CONSIGNE POUR {len(images_data)} PHOTO(S) JOINTE(S)] : Examine attentivement chaque image jointe "
+                "(lis tout texte, capture d'écran, document ou scène visible), résume brièvement ce que tu y observes, "
+                "puis explique les règles applicables uniquement à partir des textes béninois du CONTEXTE.\n"
+                f"{photo_note}"
+            ).strip()
+
+    prompt = _build_prompt(prompt_question, sources, history=history)
     temp = CONFIG["TEMPERATURE"]
     mx = CONFIG["MAX_OUTPUT_TOKENS"]
 
@@ -767,7 +902,7 @@ def stream_answer(
                     system=sys_prompt,
                     temperature=temp,
                     max_tokens=mx,
-                    image_data=image_data,
+                    images_data=images_data,
                 ):
                     if piece:
                         acc.append(piece)
@@ -862,6 +997,7 @@ def answer(
     lang: str = "fr",
     image_base64: str | None = None,
     image_mime: str | None = None,
+    images: list[dict] | None = None,
 ) -> dict:
     """Exécution synchrone complète du pipeline RAG hybride Online/Offline."""
     out = {
@@ -891,6 +1027,7 @@ def answer(
         lang=lang,
         image_base64=image_base64,
         image_mime=image_mime,
+        images=images,
     ):
         etype = ev["type"]
         if etype == "sources":

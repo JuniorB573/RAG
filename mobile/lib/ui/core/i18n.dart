@@ -80,6 +80,16 @@ class AppStrings {
   String get crossRefTag => isEn ? 'cross-ref' : 'renvoi';
   String get listen => isEn ? 'Listen' : 'Écouter';
   String get stopListen => isEn ? 'Stop' : 'Arrêter';
+  String get copyMessage => isEn ? 'Copy' : 'Copier';
+  String get copiedMessage => isEn ? 'Copied!' : 'Copié !';
+  String get retryMessage => isEn ? 'Retry' : 'Réessayer';
+  String get editMessage => isEn ? 'Edit' : 'Modifier';
+  String get likeResponse => isEn ? 'Helpful' : 'Utile';
+  String get dislikeResponse => isEn ? 'Not helpful' : 'Pas utile';
+  String get justNow => isEn ? 'Just now' : "À l'instant";
+  String get yesterday => isEn ? 'Yesterday' : 'Hier';
+  String get cancel => isEn ? 'Cancel' : 'Annuler';
+  String get send => isEn ? 'Send' : 'Envoyer';
   String get dictate => isEn ? 'Voice dictation' : 'Dictée vocale';
   String get stopDictate => isEn ? 'Stop dictation' : 'Arrêter la dictée';
 String get shareChat => isEn ? 'Share' : 'Partager';
@@ -94,6 +104,8 @@ String get shareChat => isEn ? 'Share' : 'Partager';
   String get takePhoto => isEn ? 'Take a photo' : 'Prendre une photo';
   String get importPhoto => isEn ? 'Import a photo' : 'Importer une photo';
   String get removePhoto => isEn ? 'Remove photo' : 'Retirer la photo';
+  String maxPhotosHint(int count) =>
+      isEn ? '$count/10 photos max' : '$count/10 photos max';
   String get photoDefaultPrompt => isEn
       ? 'Analyze this photo under Benin digital law and the Penal Code.'
       : 'Analyse cette photo selon le droit du numérique et le Code pénal du Bénin.';

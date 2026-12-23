@@ -33,6 +33,7 @@ class _OfflineFailingChatRepo extends ChatRepository {
     String lang = 'fr',
     String? imageBase64,
     String? imageMime,
+    List<String> imagesBase64 = const [],
     required List<ChatMessage> history,
   }) async* {
     yield const ChatStreamEvent(type: 'cancelled');

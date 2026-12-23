@@ -50,11 +50,11 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _speechAvailable = false;
   bool _isListening = false;
   String? _speakingMessageId;
+  String? _copiedMsgId;
   int _speechRunId = 0;
   int _dictationRunId = 0;
   String _dictationBase = '';
-  String? _pendingPhotoBase64;
-  Uint8List? _pendingPhotoBytes;
+  final List<({String base64, Uint8List bytes})> _pendingPhotos = [];
 
   @override
   void initState() {
@@ -92,10 +92,34 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _pickPhoto(ImageSource source) async {
-    if (!widget.authViewModel.serverOnline) return;
+    if (!widget.authViewModel.serverOnline || _pendingPhotos.length >= 10) return;
     try {
+      if (source == ImageSource.gallery) {
+        final remaining = 10 - _pendingPhotos.length;
+        final pickedList = await _picker.pickMultiImage(
+          maxWidth: 1024,
+          maxHeight: 1024,
+          imageQuality: 78,
+          limit: remaining,
+        );
+        if (pickedList.isEmpty) return;
+        final added = <({String base64, Uint8List bytes})>[];
+        for (final xf in pickedList.take(remaining)) {
+          final bytes = await xf.readAsBytes();
+          added.add((base64: base64Encode(bytes), bytes: bytes));
+        }
+        if (!mounted || added.isEmpty) return;
+        setState(() {
+          _pendingPhotos.addAll(added);
+          if (_pendingPhotos.length > 10) {
+            _pendingPhotos.removeRange(10, _pendingPhotos.length);
+          }
+        });
+        return;
+      }
+
       final picked = await _picker.pickImage(
-        source: source,
+        source: ImageSource.camera,
         maxWidth: 1024,
         maxHeight: 1024,
         imageQuality: 78,
@@ -104,10 +128,152 @@ class _ChatScreenState extends State<ChatScreen> {
       final bytes = await picked.readAsBytes();
       if (!mounted) return;
       setState(() {
-        _pendingPhotoBytes = bytes;
-        _pendingPhotoBase64 = base64Encode(bytes);
+        if (_pendingPhotos.length < 10) {
+          _pendingPhotos.add((base64: base64Encode(bytes), bytes: bytes));
+        }
       });
     } catch (_) {}
+  }
+
+  void _openPhotoViewer(List<Uint8List> images, int initialIndex) {
+    if (images.isEmpty) return;
+    var currentIdx = initialIndex.clamp(0, images.length - 1);
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.92),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => Dialog.fullscreen(
+          backgroundColor: Colors.black,
+          child: SafeArea(
+            child: Stack(
+              children: [
+                Center(
+                  child: InteractiveViewer(
+                    minScale: 0.8,
+                    maxScale: 4.0,
+                    child: Image.memory(images[currentIdx], fit: BoxFit.contain),
+                  ),
+                ),
+                Positioned(
+                  top: 12,
+                  right: 12,
+                  child: IconButton(
+                    style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                    onPressed: () => Navigator.pop(ctx),
+                    icon: const Icon(Icons.close, color: Colors.white),
+                  ),
+                ),
+                if (images.length > 1) ...[
+                  Positioned(
+                    bottom: 20,
+                    left: 0,
+                    right: 0,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        IconButton(
+                          style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                          onPressed: () => setModalState(() {
+                            currentIdx = (currentIdx - 1 + images.length) % images.length;
+                          }),
+                          icon: const Icon(Icons.chevron_left, color: Colors.white),
+                        ),
+                        const SizedBox(width: 12),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: Colors.black54,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '${currentIdx + 1} / ${images.length}',
+                            style: const TextStyle(color: Colors.white, fontSize: 12),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        IconButton(
+                          style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                          onPressed: () => setModalState(() {
+                            currentIdx = (currentIdx + 1) % images.length;
+                          }),
+                          icon: const Icon(Icons.chevron_right, color: Colors.white),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _formatMsgTime(int? ts, AppStrings t) {
+    if (ts == null) return '';
+    final now = DateTime.now();
+    final diff = now.millisecondsSinceEpoch - ts;
+    if (diff < 60000) return t.justNow;
+    final dt = DateTime.fromMillisecondsSinceEpoch(ts);
+    if (dt.year == now.year && dt.month == now.month && dt.day == now.day) {
+      return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+    }
+    final yest = now.subtract(const Duration(days: 1));
+    if (dt.year == yest.year && dt.month == yest.month && dt.day == yest.day) {
+      return t.yesterday;
+    }
+    return '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}';
+  }
+
+  Future<void> _copyMessage(String msgId, String text) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    setState(() => _copiedMsgId = msgId);
+    Future<void>.delayed(const Duration(milliseconds: 1600), () {
+      if (mounted && _copiedMsgId == msgId) {
+        setState(() => _copiedMsgId = null);
+      }
+    });
+  }
+
+  Future<void> _openEditMessageDialog(int msgIndex, ChatMessage msg) async {
+    final lang = widget.authViewModel.lang;
+    final t = AppStrings.of(lang);
+    final ctrl = TextEditingController(text: msg.content);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(t.editMessage),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          minLines: 2,
+          maxLines: 6,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: InputDecoration(hintText: t.inputHint),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(t.cancel)),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.emerald),
+            onPressed: () {
+              final next = ctrl.text.trim();
+              Navigator.pop(ctx);
+              if (next.isNotEmpty && widget.authViewModel.serverOnline) {
+                widget.chatViewModel.retryTurnAt(
+                  msgIndex,
+                  overrideContent: next,
+                  lang: lang,
+                  onNetworkFailure: () => widget.authViewModel.setServerOnline(false),
+                );
+              }
+            },
+            child: Text(t.send),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _openPhotoPicker() async {
@@ -375,14 +541,14 @@ class _ChatScreenState extends State<ChatScreen> {
     final nomCtrl = TextEditingController(text: user.nom);
     final prenomCtrl = TextEditingController(text: user.prenom);
     final dobCtrl = TextEditingController(text: user.dateNaissance);
-    var selectedLang = widget.authViewModel.lang;
+    final currentLang = widget.authViewModel.lang;
     String? dialogError;
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
-          final t = AppStrings.of(selectedLang);
+          final t = AppStrings.of(currentLang);
           return AlertDialog(
             insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
             title: Text(t.myProfile),
@@ -407,20 +573,8 @@ class _ChatScreenState extends State<ChatScreen> {
                   BirthDateField(
                     value: dobCtrl.text,
                     onChanged: (v) => setDialogState(() => dobCtrl.text = v),
-                    lang: selectedLang,
+                    lang: currentLang,
                     label: t.birthDate,
-                  ),
-                  const SizedBox(height: 10),
-                  DropdownButtonFormField<String>(
-                    initialValue: selectedLang,
-                    decoration: InputDecoration(labelText: t.languageLabel),
-                    items: const [
-                      DropdownMenuItem(value: 'fr', child: Text('Français')),
-                      DropdownMenuItem(value: 'en', child: Text('English')),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) setDialogState(() => selectedLang = v);
-                    },
                   ),
                   if (dialogError != null) ...[
                     const SizedBox(height: 10),
@@ -439,7 +593,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     nom: nomCtrl.text,
                     prenom: prenomCtrl.text,
                     dateNaissance: dobCtrl.text,
-                    lang: selectedLang,
+                    lang: currentLang,
                   );
                   if (widget.authViewModel.error != null) {
                     setDialogState(() => dialogError = widget.authViewModel.error);
@@ -541,32 +695,30 @@ class _ChatScreenState extends State<ChatScreen> {
     final lang = widget.authViewModel.lang;
     final t = AppStrings.of(lang);
     final raw = _inputCtrl.text.trim();
-    final photoB64 = _pendingPhotoBase64;
-    if (raw.isEmpty && (photoB64 == null || photoB64.isEmpty)) return;
+    final photosSnapshot = List<({String base64, Uint8List bytes})>.from(_pendingPhotos);
+    if (raw.isEmpty && photosSnapshot.isEmpty) return;
 
     final question = raw.isNotEmpty ? raw : t.photoDefaultPrompt;
     _inputCtrl.clear();
     if (mounted) {
       setState(() {
-        _pendingPhotoBase64 = null;
-        _pendingPhotoBytes = null;
+        _pendingPhotos.clear();
       });
     }
     await widget.chatViewModel.sendQuestion(
       question,
       lang: lang,
-      imageBase64: photoB64,
-      imageMime: photoB64 != null ? 'image/jpeg' : null,
+      imagesBase64: [for (final p in photosSnapshot) p.base64],
+      imageMime: photosSnapshot.isNotEmpty ? 'image/jpeg' : null,
       onNetworkFailure: () => widget.authViewModel.setServerOnline(false),
       onAbortedRestore: () {
         if (!mounted) return;
         if (raw.isNotEmpty && _inputCtrl.text.isEmpty) {
           _inputCtrl.text = raw;
         }
-        if (photoB64 != null && _pendingPhotoBase64 == null) {
+        if (photosSnapshot.isNotEmpty && _pendingPhotos.isEmpty) {
           setState(() {
-            _pendingPhotoBase64 = photoB64;
-            _pendingPhotoBytes = base64Decode(photoB64);
+            _pendingPhotos.addAll(photosSnapshot);
           });
         }
       },
@@ -1068,41 +1220,129 @@ class _ChatScreenState extends State<ChatScreen> {
                                 final m = vm.messages[index];
                                 final isUser = m.role == 'user';
                                 if (isUser) {
+                                  final msgImgs = [
+                                    for (final b64 in m.allImages) base64Decode(b64),
+                                  ];
+                                  final timeStr = _formatMsgTime(m.createdAt, t);
                                   return Align(
                                     alignment: Alignment.centerRight,
-                                    child: Container(
-                                      constraints: BoxConstraints(
-                                        maxWidth: MediaQuery.of(context).size.width * 0.82,
-                                      ),
-                                      margin: const EdgeInsets.only(bottom: 16),
-                                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                                      decoration: BoxDecoration(
-                                        color: Theme.of(context).cardTheme.color,
-                                        borderRadius: BorderRadius.circular(16),
-                                        border: Border.all(
-                                          color: widget.isDark
-                                              ? AppTheme.nightBorder
-                                              : const Color(0xFFE4E1D6),
-                                        ),
-                                      ),
+                                    child: Padding(
+                                      padding: const EdgeInsets.only(bottom: 16),
                                       child: Column(
                                         crossAxisAlignment: CrossAxisAlignment.end,
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
-                                          if (m.imageBase64 != null && m.imageBase64!.isNotEmpty) ...[
-                                            ClipRRect(
-                                              borderRadius: BorderRadius.circular(10),
-                                              child: Image.memory(
-                                                base64Decode(m.imageBase64!),
-                                                height: 150,
-                                                fit: BoxFit.cover,
+                                          Container(
+                                            constraints: BoxConstraints(
+                                              maxWidth: MediaQuery.of(context).size.width * 0.82,
+                                            ),
+                                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                                            decoration: BoxDecoration(
+                                              color: Theme.of(context).cardTheme.color,
+                                              borderRadius: BorderRadius.circular(16),
+                                              border: Border.all(
+                                                color: widget.isDark
+                                                    ? AppTheme.nightBorder
+                                                    : const Color(0xFFE4E1D6),
                                               ),
                                             ),
-                                            const SizedBox(height: 8),
-                                          ],
-                                          SelectableText(
-                                            m.content,
-                                            style: const TextStyle(fontSize: 14.5, height: 1.4),
+                                            child: Column(
+                                              crossAxisAlignment: CrossAxisAlignment.end,
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                if (msgImgs.isNotEmpty) ...[
+                                                  Wrap(
+                                                    spacing: 8,
+                                                    runSpacing: 8,
+                                                    alignment: WrapAlignment.end,
+                                                    children: [
+                                                      for (var i = 0; i < msgImgs.length; i++)
+                                                        GestureDetector(
+                                                          onTap: () => _openPhotoViewer(msgImgs, i),
+                                                          child: ClipRRect(
+                                                            borderRadius: BorderRadius.circular(10),
+                                                            child: Image.memory(
+                                                              msgImgs[i],
+                                                              width: msgImgs.length == 1 ? 150 : 96,
+                                                              height: msgImgs.length == 1 ? 150 : 96,
+                                                              fit: BoxFit.cover,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                    ],
+                                                  ),
+                                                  const SizedBox(height: 8),
+                                                ],
+                                                SelectableText(
+                                                  m.content,
+                                                  style: const TextStyle(fontSize: 14.5, height: 1.4),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              if (timeStr.isNotEmpty)
+                                                Padding(
+                                                  padding: const EdgeInsets.only(right: 6),
+                                                  child: Text(
+                                                    timeStr,
+                                                    style: const TextStyle(fontSize: 11, color: Colors.grey),
+                                                  ),
+                                                ),
+                                              InkWell(
+                                                borderRadius: BorderRadius.circular(6),
+                                                onTap: (vm.loading || !authVm.serverOnline)
+                                                    ? null
+                                                    : () => vm.retryTurnAt(
+                                                          index,
+                                                          lang: lang,
+                                                          onNetworkFailure: () => authVm.setServerOnline(false),
+                                                        ),
+                                                child: Padding(
+                                                  padding: const EdgeInsets.all(5),
+                                                  child: Icon(
+                                                    Icons.refresh,
+                                                    size: 16,
+                                                    color: (vm.loading || !authVm.serverOnline)
+                                                        ? Colors.grey.withValues(alpha: 0.4)
+                                                        : Colors.grey,
+                                                  ),
+                                                ),
+                                              ),
+                                              InkWell(
+                                                borderRadius: BorderRadius.circular(6),
+                                                onTap: (vm.loading || !authVm.serverOnline)
+                                                    ? null
+                                                    : () => _openEditMessageDialog(index, m),
+                                                child: Padding(
+                                                  padding: const EdgeInsets.all(5),
+                                                  child: Icon(
+                                                    Icons.edit_outlined,
+                                                    size: 15.5,
+                                                    color: (vm.loading || !authVm.serverOnline)
+                                                        ? Colors.grey.withValues(alpha: 0.4)
+                                                        : Colors.grey,
+                                                  ),
+                                                ),
+                                              ),
+                                              InkWell(
+                                                borderRadius: BorderRadius.circular(6),
+                                                onTap: () => _copyMessage(m.id, m.content),
+                                                child: Padding(
+                                                  padding: const EdgeInsets.all(5),
+                                                  child: Icon(
+                                                    _copiedMsgId == m.id ? Icons.check : Icons.copy_outlined,
+                                                    size: 15.5,
+                                                    color: _copiedMsgId == m.id
+                                                        ? AppTheme.emeraldLight
+                                                        : Colors.grey,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
                                           ),
                                         ],
                                       ),
@@ -1129,20 +1369,91 @@ class _ChatScreenState extends State<ChatScreen> {
                                               text: m.content.isEmpty && vm.loading ? '…' : m.content,
                                             ),
                                             if (m.content.isNotEmpty) ...[
-                                              const SizedBox(height: 8),
-                                              ActionChip(
-                                                avatar: Icon(
-                                                  isSpeaking
-                                                      ? Icons.stop_circle_outlined
-                                                      : Icons.volume_up_outlined,
-                                                  size: 16,
-                                                  color: isSpeaking ? Colors.redAccent : AppTheme.emeraldLight,
-                                                ),
-                                                label: Text(
-                                                  isSpeaking ? t.stopListen : t.listen,
-                                                  style: const TextStyle(fontSize: 11.5),
-                                                ),
-                                                onPressed: () => _toggleSpeakMessage(m),
+                                              const SizedBox(height: 6),
+                                              Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  IconButton(
+                                                    tooltip: _copiedMsgId == m.id ? t.copiedMessage : t.copyMessage,
+                                                    visualDensity: VisualDensity.compact,
+                                                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                                    padding: const EdgeInsets.all(4),
+                                                    icon: Icon(
+                                                      _copiedMsgId == m.id ? Icons.check : Icons.copy_outlined,
+                                                      size: 17,
+                                                      color: _copiedMsgId == m.id
+                                                          ? AppTheme.emeraldLight
+                                                          : Colors.grey,
+                                                    ),
+                                                    onPressed: () => _copyMessage(m.id, m.content),
+                                                  ),
+                                                  IconButton(
+                                                    tooltip: isSpeaking ? t.stopListen : t.listen,
+                                                    visualDensity: VisualDensity.compact,
+                                                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                                    padding: const EdgeInsets.all(4),
+                                                    icon: Icon(
+                                                      isSpeaking
+                                                          ? Icons.stop_circle_outlined
+                                                          : Icons.volume_up_outlined,
+                                                      size: 18,
+                                                      color: isSpeaking ? AppTheme.emeraldLight : Colors.grey,
+                                                    ),
+                                                    onPressed: () => _toggleSpeakMessage(m),
+                                                  ),
+                                                  IconButton(
+                                                    tooltip: t.likeResponse,
+                                                    visualDensity: VisualDensity.compact,
+                                                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                                    padding: const EdgeInsets.all(4),
+                                                    icon: Icon(
+                                                      m.feedback == 'up'
+                                                          ? Icons.thumb_up
+                                                          : Icons.thumb_up_outlined,
+                                                      size: 16.5,
+                                                      color: m.feedback == 'up'
+                                                          ? AppTheme.emeraldLight
+                                                          : Colors.grey,
+                                                    ),
+                                                    onPressed: () => vm.toggleFeedback(m.id, 'up'),
+                                                  ),
+                                                  IconButton(
+                                                    tooltip: t.dislikeResponse,
+                                                    visualDensity: VisualDensity.compact,
+                                                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                                    padding: const EdgeInsets.all(4),
+                                                    icon: Icon(
+                                                      m.feedback == 'down'
+                                                          ? Icons.thumb_down
+                                                          : Icons.thumb_down_outlined,
+                                                      size: 16.5,
+                                                      color: m.feedback == 'down'
+                                                          ? Colors.redAccent
+                                                          : Colors.grey,
+                                                    ),
+                                                    onPressed: () => vm.toggleFeedback(m.id, 'down'),
+                                                  ),
+                                                  IconButton(
+                                                    tooltip: t.retryMessage,
+                                                    visualDensity: VisualDensity.compact,
+                                                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                                    padding: const EdgeInsets.all(4),
+                                                    icon: Icon(
+                                                      Icons.refresh,
+                                                      size: 17.5,
+                                                      color: (vm.loading || !authVm.serverOnline)
+                                                          ? Colors.grey.withValues(alpha: 0.4)
+                                                          : Colors.grey,
+                                                    ),
+                                                    onPressed: (vm.loading || !authVm.serverOnline)
+                                                        ? null
+                                                        : () => vm.retryTurnAt(
+                                                              index,
+                                                              lang: lang,
+                                                              onNetworkFailure: () => authVm.setServerOnline(false),
+                                                            ),
+                                                  ),
+                                                ],
                                               ),
                                             ],
                                             if (m.sources.isNotEmpty) ...[
@@ -1204,44 +1515,72 @@ class _ChatScreenState extends State<ChatScreen> {
                       padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
                       child: Column(
                         children: [
-                          if (_pendingPhotoBytes != null)
+                          if (_pendingPhotos.isNotEmpty)
                             Padding(
                               padding: const EdgeInsets.only(bottom: 8),
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: Stack(
-                                  clipBehavior: Clip.none,
-                                  children: [
-                                    ClipRRect(
-                                      borderRadius: BorderRadius.circular(12),
-                                      child: Image.memory(
-                                        _pendingPhotoBytes!,
-                                        width: 68,
-                                        height: 68,
-                                        fit: BoxFit.cover,
-                                      ),
-                                    ),
-                                    Positioned(
-                                      top: -6,
-                                      right: -6,
-                                      child: GestureDetector(
-                                        onTap: () => setState(() {
-                                          _pendingPhotoBytes = null;
-                                          _pendingPhotoBase64 = null;
-                                        }),
-                                        child: Container(
-                                          width: 22,
-                                          height: 22,
-                                          decoration: const BoxDecoration(
-                                            color: Colors.black87,
-                                            shape: BoxShape.circle,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  SizedBox(
+                                    height: 76,
+                                    child: ListView.separated(
+                                      scrollDirection: Axis.horizontal,
+                                      itemCount: _pendingPhotos.length,
+                                      separatorBuilder: (_, _) => const SizedBox(width: 8),
+                                      itemBuilder: (_, idx) {
+                                        final ph = _pendingPhotos[idx];
+                                        return Padding(
+                                          padding: const EdgeInsets.only(top: 6, right: 6),
+                                          child: Stack(
+                                            clipBehavior: Clip.none,
+                                            children: [
+                                              GestureDetector(
+                                                onTap: () => _openPhotoViewer(
+                                                  [for (final p in _pendingPhotos) p.bytes],
+                                                  idx,
+                                                ),
+                                                child: ClipRRect(
+                                                  borderRadius: BorderRadius.circular(12),
+                                                  child: Image.memory(
+                                                    ph.bytes,
+                                                    width: 66,
+                                                    height: 66,
+                                                    fit: BoxFit.cover,
+                                                  ),
+                                                ),
+                                              ),
+                                              Positioned(
+                                                top: -6,
+                                                right: -6,
+                                                child: GestureDetector(
+                                                  onTap: () => setState(() {
+                                                    _pendingPhotos.removeAt(idx);
+                                                  }),
+                                                  child: Container(
+                                                    width: 22,
+                                                    height: 22,
+                                                    decoration: const BoxDecoration(
+                                                      color: Colors.black87,
+                                                      shape: BoxShape.circle,
+                                                    ),
+                                                    child: const Icon(Icons.close, size: 14, color: Colors.white),
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
                                           ),
-                                          child: const Icon(Icons.close, size: 14, color: Colors.white),
-                                        ),
-                                      ),
+                                        );
+                                      },
                                     ),
-                                  ],
-                                ),
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 2, left: 2),
+                                    child: Text(
+                                      t.maxPhotosHint(_pendingPhotos.length),
+                                      style: const TextStyle(fontSize: 11, color: Colors.grey),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           Container(
@@ -1303,7 +1642,9 @@ class _ChatScreenState extends State<ChatScreen> {
                                     IconButton.outlined(
                                       tooltip: t.photoSourceTitle,
                                       visualDensity: VisualDensity.compact,
-                                      onPressed: (vm.loading || !authVm.serverOnline) ? null : _openPhotoPicker,
+                                      onPressed: (vm.loading || !authVm.serverOnline || _pendingPhotos.length >= 10)
+                                          ? null
+                                          : _openPhotoPicker,
                                       icon: const Icon(Icons.photo_camera_outlined, size: 20),
                                     ),
                                     const SizedBox(width: 4),

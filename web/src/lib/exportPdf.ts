@@ -1,31 +1,29 @@
 import { ConversationThread } from "./conversations";
 import { AppLang } from "./types";
 
-function stripMarkdownForPdf(md: string): string {
-  return md
-    .replace(/^#{1,6}\s+/gm, "")
-    .replace(/\*\*([^*]+)\*\*/g, "$1")
-    .replace(/\*([^*]+)\*/g, "$1")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/^\s*[-*]\s+/gm, "- ")
-    .replace(/[•]/g, "-")
+function cleanPdfChars(input: string): string {
+  return input
     .replace(/[’‘]/g, "'")
     .replace(/[“”«»]/g, '"')
     .replace(/[—–]/g, "-")
-    .replace(/…/g, "...");
+    .replace(/•/g, "-")
+    .replace(/…/g, "...")
+    .replace(/œ/g, "oe")
+    .replace(/Œ/g, "OE")
+    .replace(/€/g, "EUR");
 }
 
 function toWinAnsiBytes(str: string): number[] {
+  const cleaned = cleanPdfChars(str);
   const bytes: number[] = [];
-  for (let i = 0; i < str.length; i += 1) {
-    const code = str.charCodeAt(i);
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const code = cleaned.charCodeAt(i);
     if (code >= 0x20 && code <= 0xff) {
       bytes.push(code);
     } else if (code === 0x0a || code === 0x0d || code === 0x09) {
       bytes.push(0x20);
     } else {
-      bytes.push(0x3f); // '?'
+      bytes.push(0x20);
     }
   }
   return bytes;
@@ -71,11 +69,92 @@ function wrapText(text: string, maxChars: number): string[] {
   return lines;
 }
 
-interface PdfLine {
-  text: string;
-  bold?: boolean;
-  size?: number;
-  spaceBefore?: number;
+function stripInlineMd(line: string): string {
+  return cleanPdfChars(line)
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
+}
+
+interface RenderBlock {
+  kind: "speaker" | "heading" | "body" | "bullet" | "sources" | "spacer" | "divider";
+  text?: string;
+  accent?: "user" | "assistant";
+  metaRight?: string;
+}
+
+function buildBlocks(thread: ConversationThread, lang: AppLang): RenderBlock[] {
+  const isEn = lang === "en";
+  const blocks: RenderBlock[] = [];
+
+  for (const m of thread.messages) {
+    const speaker =
+      m.role === "user"
+        ? isEn
+          ? "USER QUESTION"
+          : "QUESTION UTILISATEUR"
+        : isEn
+          ? "CODENUM BJ - LEGAL ANALYSIS"
+          : "CODENUM BJ - ANALYSE JURIDIQUE";
+    const timeLabel = m.createdAt
+      ? new Date(m.createdAt).toLocaleTimeString(isEn ? "en-US" : "fr-FR", {
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : "";
+    blocks.push({
+      kind: "speaker",
+      text: speaker,
+      accent: m.role,
+      metaRight: timeLabel,
+    });
+
+    const lines = (m.content || "").split(/\r?\n/);
+    for (const raw of lines) {
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        blocks.push({ kind: "spacer" });
+        continue;
+      }
+      if (/^#{1,6}\s+/.test(trimmed)) {
+        const title = stripInlineMd(trimmed.replace(/^#{1,6}\s+/, ""));
+        blocks.push({ kind: "heading", text: title, accent: m.role });
+        continue;
+      }
+      const isBullet = /^[-*•]\s+/.test(trimmed);
+      if (isBullet) {
+        const body = stripInlineMd(trimmed.replace(/^[-*•]\s+/, ""));
+        const wrapped = wrapText(body, 78);
+        wrapped.forEach((w, idx) => {
+          blocks.push({
+            kind: "bullet",
+            text: idx === 0 ? `-  ${w}` : `   ${w}`,
+            accent: m.role,
+          });
+        });
+        continue;
+      }
+      const plain = stripInlineMd(trimmed);
+      for (const w of wrapText(plain, 82)) {
+        blocks.push({ kind: "body", text: w, accent: m.role });
+      }
+    }
+
+    if (m.sources && m.sources.length > 0) {
+      const labels = m.sources.map((s) => cleanPdfChars(s.label)).join("  |  ");
+      const wrappedSrc = wrapText(
+        `${isEn ? "Legal sources" : "Sources juridiques"} : ${labels}`,
+        78
+      );
+      for (const w of wrappedSrc) {
+        blocks.push({ kind: "sources", text: w });
+      }
+    }
+    blocks.push({ kind: "divider" });
+  }
+
+  return blocks;
 }
 
 export function exportThreadAsPdf(
@@ -83,74 +162,168 @@ export function exportThreadAsPdf(
   userName: string,
   lang: AppLang
 ) {
-  const rows: PdfLine[] = [];
-  rows.push({ text: "CodeNum BJ", bold: true, size: 16 });
-  rows.push({
-    text:
-      lang === "en"
-        ? `Benin Digital Law AI Assistant - Exported conversation`
-        : `Assistant juridique du Bénin - Discussion exportée`,
-    size: 10,
-  });
-  rows.push({ text: `${thread.title}`, bold: true, size: 13, spaceBefore: 8 });
-  rows.push({
-    text: `${userName} | ${new Date(thread.updatedAt || Date.now()).toLocaleString(
-      lang === "en" ? "en-US" : "fr-FR"
-    )}`,
-    size: 9,
-    spaceBefore: 2,
-  });
-  rows.push({ text: "--------------------------------------------------------------------------------", size: 9, spaceBefore: 4 });
-
-  for (const m of thread.messages) {
-    const speaker = m.role === "user" ? (lang === "en" ? "You" : "Vous") : "CodeNum BJ";
-    rows.push({ text: speaker, bold: true, size: 11, spaceBefore: 10 });
-    const clean = stripMarkdownForPdf(m.content || "");
-    for (const wrapped of wrapText(clean, 86)) {
-      rows.push({ text: wrapped, size: 10 });
-    }
-    if (m.sources && m.sources.length > 0) {
-      const cites = m.sources.map((s) => s.label).join(" | ");
-      rows.push({
-        text: `${lang === "en" ? "Sources" : "Sources"} : ${cites}`,
-        size: 9,
-        spaceBefore: 3,
-      });
-    }
-  }
-
-  // Paginate onto A4 (595 x 842 pt)
+  const isEn = lang === "en";
+  const pageWidth = 595;
   const pageHeight = 842;
-  const topY = 795;
-  const bottomY = 55;
-  const pages: string[][] = [];
-  let currentCmds: string[] = [];
-  let y = topY;
+  const marginX = 46;
+  const contentWidth = pageWidth - marginX * 2;
+  const bottomY = 58;
 
-  const flushPage = () => {
-    if (currentCmds.length > 0) {
-      pages.push(currentCmds);
-      currentCmds = [];
-    }
-    y = topY;
+  const pages: string[][] = [];
+  let cmds: string[] = [];
+  let y = 780;
+
+  const drawFirstPageHeader = () => {
+    // Deep emerald executive banner
+    cmds.push(`0.043 0.431 0.310 rg 0 742 ${pageWidth} 100 re f`);
+    cmds.push(`0.063 0.725 0.506 rg 0 738 ${pageWidth} 4 re f`);
+
+    // Brand & subtitle
+    cmds.push(
+      `1 1 1 rg BT /F2 20 Tf ${marginX} 802 Td (${escapePdfLiteral("CodeNum BJ")}) Tj ET`
+    );
+    cmds.push(
+      `0.82 0.96 0.90 rg BT /F1 9.5 Tf ${marginX} 783 Td (${escapePdfLiteral(
+        isEn
+          ? "Benin Digital & Penal Law AI Assistant - Official Conversation Brief"
+          : "Assistant Juridique IA (Droit du Numerique & Code Penal du Benin) - Compte Rendu"
+      )}) Tj ET`
+    );
+    const dateStr = new Date(thread.updatedAt || Date.now()).toLocaleString(
+      isEn ? "en-US" : "fr-FR"
+    );
+    cmds.push(
+      `0.90 0.98 0.94 rg BT /F1 8.5 Tf ${marginX} 760 Td (${escapePdfLiteral(
+        `${isEn ? "Prepared for" : "Etabli pour"} : ${userName || "Utilisateur"}   |   ${dateStr}`
+      )}) Tj ET`
+    );
+
+    // Subject / title box
+    cmds.push(`0.965 0.969 0.961 rg ${marginX} 682 ${contentWidth} 42 re f`);
+    cmds.push(`0.043 0.431 0.310 rg ${marginX} 682 4 42 re f`);
+    cmds.push(
+      `0.40 0.44 0.48 rg BT /F2 8 Tf ${marginX + 12} 710 Td (${escapePdfLiteral(
+        isEn ? "SUBJECT / CONVERSATION" : "OBJET DE LA DISCUSSION"
+      )}) Tj ET`
+    );
+    const titleLines = wrapText(cleanPdfChars(thread.title || "CodeNum BJ"), 68);
+    cmds.push(
+      `0.10 0.12 0.14 rg BT /F2 11.5 Tf ${marginX + 12} 693 Td (${escapePdfLiteral(
+        titleLines[0] || "CodeNum BJ"
+      )}) Tj ET`
+    );
+    y = 662;
   };
 
-  for (const row of rows) {
-    const size = row.size ?? 10;
-    const step = size * 1.42 + (row.spaceBefore ?? 0);
-    if (y - step < bottomY) {
-      flushPage();
+  const drawContinuationHeader = () => {
+    cmds.push(`0.043 0.431 0.310 rg ${marginX} 806 ${contentWidth} 1 re f`);
+    cmds.push(
+      `0.40 0.44 0.48 rg BT /F2 8.5 Tf ${marginX} 814 Td (${escapePdfLiteral(
+        `CodeNum BJ  -  ${cleanPdfChars(thread.title || "").slice(0, 62)}`
+      )}) Tj ET`
+    );
+    y = 786;
+  };
+
+  const startNewPage = (first: boolean) => {
+    if (cmds.length > 0) pages.push(cmds);
+    cmds = [];
+    if (first) drawFirstPageHeader();
+    else drawContinuationHeader();
+  };
+
+  startNewPage(true);
+
+  const blocks = buildBlocks(thread, lang);
+  for (const blk of blocks) {
+    if (blk.kind === "spacer") {
+      y -= 5;
+      continue;
     }
-    y -= row.spaceBefore ?? 0;
-    if (row.text) {
-      const font = row.bold ? "/F2" : "/F1";
-      currentCmds.push(`BT ${font} ${size} Tf 50 ${y.toFixed(1)} Td (${escapePdfLiteral(row.text)}) Tj ET`);
+    if (blk.kind === "divider") {
+      if (y - 14 < bottomY) startNewPage(false);
+      cmds.push(`0.88 0.89 0.86 rg ${marginX} ${(y - 4).toFixed(1)} ${contentWidth} 0.7 re f`);
+      y -= 14;
+      continue;
     }
-    y -= size * 1.42;
+    if (blk.kind === "speaker") {
+      if (y - 26 < bottomY) startNewPage(false);
+      y -= 4;
+      const isUser = blk.accent === "user";
+      const badgeColor = isUser ? "0.008 0.518 0.780" : "0.043 0.431 0.310";
+      cmds.push(`${badgeColor} rg ${marginX} ${(y - 3).toFixed(1)} 3 13 re f`);
+      cmds.push(
+        `${badgeColor} rg BT /F2 9 Tf ${marginX + 9} ${y.toFixed(1)} Td (${escapePdfLiteral(
+          blk.text || ""
+        )}) Tj ET`
+      );
+      if (blk.metaRight) {
+        cmds.push(
+          `0.48 0.52 0.56 rg BT /F1 8 Tf ${pageWidth - marginX - 34} ${y.toFixed(
+            1
+          )} Td (${escapePdfLiteral(blk.metaRight)}) Tj ET`
+        );
+      }
+      y -= 16;
+      continue;
+    }
+    if (blk.kind === "heading") {
+      if (y - 20 < bottomY) startNewPage(false);
+      y -= 4;
+      cmds.push(
+        `0.043 0.431 0.310 rg BT /F2 10.5 Tf ${marginX + 10} ${y.toFixed(1)} Td (${escapePdfLiteral(
+          blk.text || ""
+        )}) Tj ET`
+      );
+      y -= 15;
+      continue;
+    }
+    if (blk.kind === "sources") {
+      if (y - 16 < bottomY) startNewPage(false);
+      cmds.push(`0.925 0.976 0.955 rg ${marginX + 8} ${(y - 4).toFixed(1)} ${contentWidth - 8} 14 re f`);
+      cmds.push(
+        `0.035 0.350 0.250 rg BT /F3 8.5 Tf ${marginX + 14} ${y.toFixed(1)} Td (${escapePdfLiteral(
+          blk.text || ""
+        )}) Tj ET`
+      );
+      y -= 14;
+      continue;
+    }
+
+    const lineHeight = 13.8;
+    if (y - lineHeight < bottomY) startNewPage(false);
+    const leftX = blk.kind === "bullet" ? marginX + 14 : marginX + 10;
+    const accent = blk.accent === "user" ? "0.14 0.16 0.18" : "0.16 0.18 0.20";
+    cmds.push(
+      `${accent} rg BT /F1 9.8 Tf ${leftX} ${y.toFixed(1)} Td (${escapePdfLiteral(
+        blk.text || ""
+      )}) Tj ET`
+    );
+    y -= lineHeight;
   }
-  if (currentCmds.length > 0 || pages.length === 0) {
-    pages.push(currentCmds);
+
+  if (cmds.length > 0 || pages.length === 0) {
+    pages.push(cmds);
   }
+
+  // Add uniform footer with disclaimer & page numbers
+  const totalPages = pages.length;
+  const footerDisclaimer = isEn
+    ? "General legal information only - does not replace a licensed legal professional."
+    : "Information juridique generale uniquement - ne remplace pas l'avis d'un professionnel du droit.";
+  pages.forEach((pageCmds, i) => {
+    pageCmds.push(`0.86 0.88 0.85 rg ${marginX} 42 ${contentWidth} 0.6 re f`);
+    pageCmds.push(
+      `0.45 0.48 0.52 rg BT /F3 7.8 Tf ${marginX} 29 Td (${escapePdfLiteral(
+        footerDisclaimer
+      )}) Tj ET`
+    );
+    pageCmds.push(
+      `0.30 0.34 0.38 rg BT /F2 8 Tf ${pageWidth - marginX - 50} 29 Td (${escapePdfLiteral(
+        `Page ${i + 1} / ${totalPages}`
+      )}) Tj ET`
+    );
+  });
 
   // Assemble PDF objects
   const objects: string[] = [];
@@ -159,27 +332,32 @@ export function exportThreadAsPdf(
     return objects.length;
   };
 
-  const catalogId = addObj(""); // 1
-  const pagesId = addObj(""); // 2
+  const catalogId = addObj("");
+  const pagesId = addObj("");
   const fontRegularId = addObj(
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
-  ); // 3
+  );
   const fontBoldId = addObj(
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
-  ); // 4
+  );
+  const fontItalicId = addObj(
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>"
+  );
 
   const pageIds: number[] = [];
-  for (const cmds of pages) {
-    const stream = cmds.join("\n");
+  for (const pageCmds of pages) {
+    const stream = pageCmds.join("\n");
     const contentId = addObj(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
     const pageId = addObj(
-      `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 595 ${pageHeight}] /Resources << /Font << /F1 ${fontRegularId} 0 R /F2 ${fontBoldId} 0 R >> >> /Contents ${contentId} 0 R >>`
+      `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Resources << /Font << /F1 ${fontRegularId} 0 R /F2 ${fontBoldId} 0 R /F3 ${fontItalicId} 0 R >> >> /Contents ${contentId} 0 R >>`
     );
     pageIds.push(pageId);
   }
 
   objects[catalogId - 1] = `<< /Type /Catalog /Pages ${pagesId} 0 R >>`;
-  objects[pagesId - 1] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>`;
+  objects[pagesId - 1] = `<< /Type /Pages /Kids [${pageIds
+    .map((id) => `${id} 0 R`)
+    .join(" ")}] /Count ${pageIds.length} >>`;
 
   let pdf = "%PDF-1.4\n";
   const offsets: number[] = [];
@@ -194,7 +372,6 @@ export function exportThreadAsPdf(
   }
   pdf += `trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefPos}\n%%EOF`;
 
-  // Encode single-byte ASCII/WinAnsi stream directly
   const rawBytes = new Uint8Array(pdf.length);
   for (let i = 0; i < pdf.length; i += 1) {
     rawBytes[i] = pdf.charCodeAt(i) & 0xff;
