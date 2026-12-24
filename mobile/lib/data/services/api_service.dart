@@ -169,8 +169,14 @@ class ApiService {
       }
 
       var buffer = '';
-      await for (final chunk in streamed.stream.transform(utf8.decoder)) {
-        buffer += chunk;
+      final lineStream = streamed.stream
+          .timeout(
+            const Duration(seconds: 40),
+            onTimeout: (sink) => sink.addError(TimeoutException('Stream idle timeout')),
+          )
+          .transform(utf8.decoder);
+      await for (final chunk in lineStream) {
+        buffer += chunk.replaceAll('\r\n', '\n');
         final parts = buffer.split('\n\n');
         buffer = parts.removeLast();
         for (final block in parts) {
@@ -178,6 +184,14 @@ class ApiService {
               .split('\n')
               .firstWhere((l) => l.startsWith('data: '), orElse: () => '');
           if (dataLine.isEmpty) continue;
+          yield jsonDecode(dataLine.substring(6)) as Map<String, dynamic>;
+        }
+      }
+      if (buffer.trim().isNotEmpty) {
+        final dataLine = buffer
+            .split('\n')
+            .firstWhere((l) => l.startsWith('data: '), orElse: () => '');
+        if (dataLine.isNotEmpty) {
           yield jsonDecode(dataLine.substring(6)) as Map<String, dynamic>;
         }
       }

@@ -57,6 +57,7 @@ class _ChatScreenState extends State<ChatScreen> {
   int _dictationRunId = 0;
   String _dictationBase = '';
   final List<({String base64, Uint8List bytes})> _pendingPhotos = [];
+  final Map<String, String> _shareCache = {};
 
   @override
   void initState() {
@@ -689,85 +690,143 @@ class _ChatScreenState extends State<ChatScreen> {
     final authVm = widget.authViewModel;
     final lang = authVm.lang;
     final t = AppStrings.of(lang);
-    final user = authVm.session!.user;
-    late final String link;
-    try {
-      link = await widget.chatViewModel.createShareLink(
-        title: title,
-        lang: lang,
-        authorName: '${user.prenom} ${user.nom}'.trim(),
-        messages: msgs,
-      );
-    } catch (_) {
+    if (!authVm.serverOnline) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(t.shareUnavailable)),
+        SnackBar(content: Text(t.shareOfflineErr)),
       );
       return;
     }
-    if (!mounted) return;
+
+    final user = authVm.session!.user;
+    final cacheKey =
+        '$title::$lang::${msgs.map((m) => '${m.id}:${m.content.length}').join('|')}';
+    var resolvedLink = _shareCache[cacheKey];
+    var loading = resolvedLink == null;
+    String? errorMsg;
     var copied = false;
+    var dialogOpen = true;
+    void Function(void Function())? refreshDialog;
+
+    if (loading) {
+      widget.chatViewModel
+          .createShareLink(
+            title: title,
+            lang: lang,
+            authorName: '${user.prenom} ${user.nom}'.trim(),
+            messages: msgs,
+          )
+          .then((url) {
+            _shareCache[cacheKey] = url;
+            if (!dialogOpen || !mounted) return;
+            refreshDialog?.call(() {
+              resolvedLink = url;
+              loading = false;
+            });
+          })
+          .catchError((_) {
+            if (!dialogOpen || !mounted) return;
+            refreshDialog?.call(() {
+              loading = false;
+              errorMsg = t.shareUnavailable;
+            });
+          });
+    }
+
+    if (!mounted) return;
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Row(
-            children: [
-              const Icon(Icons.share_outlined, size: 20, color: AppTheme.emeraldLight),
-              const SizedBox(width: 8),
-              Expanded(child: Text(t.shareTitle, style: const TextStyle(fontSize: 16))),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(t.shareDesc, style: const TextStyle(fontSize: 12.5, color: Colors.grey)),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: Colors.grey.withValues(alpha: 0.3)),
-                ),
-                child: SelectableText(
-                  link,
-                  maxLines: 2,
-                  style: const TextStyle(fontSize: 11.5),
-                ),
+        builder: (ctx, setDialogState) {
+          refreshDialog = setDialogState;
+          return AlertDialog(
+            title: Row(
+              children: [
+                const Icon(Icons.share_outlined, size: 20, color: AppTheme.emeraldLight),
+                const SizedBox(width: 8),
+                Expanded(child: Text(t.shareTitle, style: const TextStyle(fontSize: 16))),
+              ],
+            ),
+            content: loading
+                ? Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(child: Text(t.shareGenerating, style: const TextStyle(fontSize: 13))),
+                    ],
+                  )
+                : errorMsg != null
+                    ? Text(
+                        errorMsg!,
+                        style: const TextStyle(fontSize: 12.5, color: Colors.amber),
+                      )
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(t.shareDesc, style: const TextStyle(fontSize: 12.5, color: Colors.grey)),
+                          const SizedBox(height: 12),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: Colors.grey.withValues(alpha: 0.3)),
+                            ),
+                            child: SelectableText(
+                              resolvedLink!,
+                              maxLines: 2,
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                        ],
+                      ),
+            actions: [
+              TextButton(
+                onPressed: () {
+                  dialogOpen = false;
+                  Navigator.pop(ctx);
+                },
+                child: Text(t.close),
               ),
+              if (!loading && resolvedLink != null) ...[
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(text: resolvedLink!));
+                    setDialogState(() => copied = true);
+                  },
+                  icon: Icon(copied ? Icons.check : Icons.copy, size: 16),
+                  label: Text(copied ? t.linkCopied : t.copyLink),
+                ),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(backgroundColor: AppTheme.emerald),
+                  onPressed: () async {
+                    final link = resolvedLink!;
+                    dialogOpen = false;
+                    Navigator.pop(ctx);
+                    try {
+                      await _shareChannel.invokeMethod('shareText', {
+                        'title': title,
+                        'text': '$title\n$link',
+                      });
+                    } catch (_) {
+                      await Clipboard.setData(ClipboardData(text: link));
+                    }
+                  },
+                  icon: const Icon(Icons.send_outlined, size: 16),
+                  label: Text(t.shareVia),
+                ),
+              ],
             ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: Text(t.close)),
-            OutlinedButton.icon(
-              onPressed: () async {
-                await Clipboard.setData(ClipboardData(text: link));
-                setDialogState(() => copied = true);
-              },
-              icon: Icon(copied ? Icons.check : Icons.copy, size: 16),
-              label: Text(copied ? t.linkCopied : t.copyLink),
-            ),
-            FilledButton.icon(
-              style: FilledButton.styleFrom(backgroundColor: AppTheme.emerald),
-              onPressed: () async {
-                Navigator.pop(ctx);
-                try {
-                  await _shareChannel.invokeMethod('shareText', {
-                    'title': title,
-                    'text': '$title\n$link',
-                  });
-                } catch (_) {
-                  await Clipboard.setData(ClipboardData(text: link));
-                }
-              },
-              icon: const Icon(Icons.send_outlined, size: 16),
-              label: Text(t.shareVia),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
+    dialogOpen = false;
   }
 
   Future<void> _sendCurrentQuestion() async {
@@ -850,7 +909,7 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
             actions: [
-              if (!_showLibrary && vm.messages.isNotEmpty)
+              if (!_showLibrary && vm.messages.isNotEmpty && authVm.serverOnline)
                 IconButton(
                   icon: const Icon(Icons.share_outlined, size: 20),
                   tooltip: t.shareChat,
@@ -958,13 +1017,19 @@ class _ChatScreenState extends State<ChatScreen> {
                                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                                 selected: selected,
                                 selectedTileColor: Colors.grey.withValues(alpha: 0.14),
-                                leading: Icon(
-                                  th.pinned
-                                      ? Icons.push_pin_outlined
-                                      : Icons.chat_bubble_outline,
-                                  size: 17,
-                                  color: th.pinned ? AppTheme.emeraldLight : null,
-                                ),
+                                leading: vm.isThreadLoading(th.id)
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(strokeWidth: 2),
+                                      )
+                                    : Icon(
+                                        th.pinned
+                                            ? Icons.push_pin_outlined
+                                            : Icons.chat_bubble_outline,
+                                        size: 17,
+                                        color: th.pinned ? AppTheme.emeraldLight : null,
+                                      ),
                                 title: Text(
                                   th.title,
                                   maxLines: 1,
@@ -1023,6 +1088,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                     ),
                                     PopupMenuItem(
                                       value: 'share',
+                                      enabled: authVm.serverOnline,
                                       child: Row(
                                         children: [
                                           const Icon(Icons.share_outlined, size: 17),

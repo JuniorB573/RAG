@@ -77,13 +77,15 @@ class ChatRepository {
     required List<ChatMessage> history,
   }) async* {
     try {
-      final apiHistory = history
+      final nonEmpty = history
           .where((m) => m.content.isNotEmpty)
-          .take(8)
           .map((m) => {'role': m.role, 'content': m.content})
           .toList();
+      final apiHistory =
+          nonEmpty.length > 8 ? nonEmpty.sublist(nonEmpty.length - 8) : nonEmpty;
 
       var latestSources = <SourceItem>[];
+      var finished = false;
       await for (final ev in _api.streamChat(
         question: question,
         mode: ProviderMode.online,
@@ -105,6 +107,7 @@ class ChatRepository {
         } else if (type == 'token') {
           yield ChatStreamEvent(type: 'token', token: ev['text']?.toString() ?? '');
         } else if (type == 'done') {
+          finished = true;
           yield ChatStreamEvent(
             type: 'done',
             payload: ChatResponsePayload(
@@ -118,9 +121,13 @@ class ChatRepository {
           );
           return;
         } else if (type == 'error') {
+          finished = true;
           yield const ChatStreamEvent(type: 'cancelled');
           return;
         }
+      }
+      if (!finished) {
+        yield const ChatStreamEvent(type: 'cancelled');
       }
     } catch (_) {
       yield const ChatStreamEvent(type: 'cancelled');

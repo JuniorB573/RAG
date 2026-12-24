@@ -30,6 +30,15 @@ class AppTheme {
       drawerTheme: const DrawerThemeData(
         backgroundColor: nightSidebar,
       ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: nightCard,
+        surfaceTintColor: Colors.transparent,
+        elevation: 10,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: nightBorder),
+        ),
+      ),
       cardTheme: CardThemeData(
         color: nightCard,
         elevation: 0,
@@ -75,6 +84,15 @@ class AppTheme {
       ),
       drawerTheme: const DrawerThemeData(
         backgroundColor: lightSidebar,
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        elevation: 10,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: Color(0xFFE4E1D6)),
+        ),
       ),
       cardTheme: CardThemeData(
         color: Colors.white,

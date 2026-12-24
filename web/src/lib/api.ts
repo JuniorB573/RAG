@@ -131,9 +131,17 @@ export async function streamChat(
   }
 
   try {
+    const ctrl = new AbortController();
+    let idleTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => ctrl.abort(), 45000);
+    const resetTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => ctrl.abort(), 45000);
+    };
+
     const resp = await fetch(`${getApiUrl()}/api/chat/stream`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: ctrl.signal,
       body: JSON.stringify({
         question: params.question,
         provider_mode: "online",
@@ -147,6 +155,7 @@ export async function streamChat(
     });
 
     if (!resp.ok || !resp.body) {
+      if (idleTimer) clearTimeout(idleTimer);
       handlers.onError?.("");
       return;
     }
@@ -154,24 +163,42 @@ export async function streamChat(
     const reader = resp.body.getReader();
     const decoder = new TextDecoder("utf-8");
     let buffer = "";
+    let finished = false;
+
+    const handleBlock = (block: string) => {
+      const dataLine = block.split("\n").find((l) => l.startsWith("data: "));
+      if (!dataLine) return;
+      const ev = JSON.parse(dataLine.slice(6));
+      if (ev.type === "status") handlers.onStatus?.(ev.message);
+      else if (ev.type === "sources") handlers.onSources?.(ev.sources || [], ev.retrieval_strategy || "");
+      else if (ev.type === "token") handlers.onToken?.(ev.text || "");
+      else if (ev.type === "done") {
+        finished = true;
+        handlers.onDone?.(ev);
+      } else if (ev.type === "error") {
+        finished = true;
+        handlers.onError?.("");
+      }
+    };
 
     while (true) {
       const { value, done } = await reader.read();
+      resetTimer();
       if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
       const lines = buffer.split("\n\n");
       buffer = lines.pop() || "";
 
       for (const block of lines) {
-        const dataLine = block.split("\n").find((l) => l.startsWith("data: "));
-        if (!dataLine) continue;
-        const ev = JSON.parse(dataLine.slice(6));
-        if (ev.type === "status") handlers.onStatus?.(ev.message);
-        else if (ev.type === "sources") handlers.onSources?.(ev.sources || [], ev.retrieval_strategy || "");
-        else if (ev.type === "token") handlers.onToken?.(ev.text || "");
-        else if (ev.type === "done") handlers.onDone?.(ev);
-        else if (ev.type === "error") handlers.onError?.("");
+        handleBlock(block);
       }
+    }
+    if (idleTimer) clearTimeout(idleTimer);
+    if (buffer.trim()) {
+      handleBlock(buffer);
+    }
+    if (!finished) {
+      handlers.onError?.("");
     }
   } catch {
     handlers.onError?.("");

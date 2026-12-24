@@ -46,6 +46,8 @@ export const TRANSLATIONS = {
     shareEmptyErr: "Aucun message à partager dans cette discussion.",
     shareUnavailable:
       "Lien de partage court indisponible pour le moment. Vérifiez votre connexion ou utilisez Exporter en PDF.",
+    shareOfflineErr: "Connexion Internet requise pour partager une discussion.",
+    shareGenerating: "Création du lien de partage…",
     shareNotFound: "Discussion partagée introuvable ou lien invalide.",
     shareLoading: "Chargement de la discussion partagée…",
     sharedBy: "Partagé par",
@@ -147,6 +149,8 @@ export const TRANSLATIONS = {
     shareEmptyErr: "No messages to share in this conversation.",
     shareUnavailable:
       "Short share link is currently unavailable. Check your connection or use Export PDF.",
+    shareOfflineErr: "Internet connection required to share a conversation.",
+    shareGenerating: "Creating share link…",
     shareNotFound: "Shared conversation not found or invalid link.",
     shareLoading: "Loading shared conversation…",
     sharedBy: "Shared by",

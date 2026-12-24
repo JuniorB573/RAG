@@ -469,23 +469,33 @@ def expand_query(question: str, n: int | None = None) -> list[str]:
 
 _FOLLOWUP_CUES = re.compile(
     r"^(et\b|et si\b|dans ce cas\b|qu['’]?en est[- ]il\b|quels?\b|quelles?\b|combien\b|pourquoi\b|comment\b|"
-    r"quel d[eé]lai\b|et la peine\b|et les sanctions\b|what if\b|what about\b|and if\b|in this case\b|how long\b|what penalty\b)",
+    r"quel d[eé]lai\b|et la peine\b|et les sanctions\b|explique|reformule|r[eé]sume|simplifie|pr[eé]cise|"
+    r"what if\b|what about\b|and if\b|in this case\b|how long\b|what penalty\b|explain|simplify|clarify)",
     re.IGNORECASE,
 )
 
 
 def is_followup_question(question: str) -> bool:
     q = question.strip()
-    if _FOLLOWUP_CUES.match(q) and len(q.split()) <= 14:
+    words = q.split()
+    if _FOLLOWUP_CUES.match(q) and len(words) <= 22:
+        return True
+    if re.search(
+        r"\b(pas\s+bien\s+compris|pas\s+compris|m['’]?expliquer|expliquer\s+ça|de\s+mani[eè]re\s+simple|"
+        r"plus\s+simplement|en\s+termes\s+simples|autrement|did\s+not\s+understand|didn['’]t\s+understand|"
+        r"explain\s+simply|simpler\s+terms|in\s+plain)\b",
+        q,
+        re.I,
+    ) and len(words) <= 24:
         return True
     return bool(
         re.search(
-            r"\b(cela|ça|ce cas|cette situation|cet article|cette infraction|cette loi|ce d[eé]lit|"
+            r"\b(cela|ça|ce cas|cette situation|cet article|ces articles|cette infraction|cette loi|ce d[eé]lit|"
             r"mineure?|sanctions?|peines?|amendes?|recours|d[eé]lais?|this case|that law|penalt(?:y|ies)|minor)\b",
             q,
             re.I,
         )
-        and len(q.split()) <= 10
+        and len(words) <= 16
     )
 
 
@@ -606,20 +616,18 @@ def _build_prompt(question: str, sources: list[dict], history: list[dict] | None
 
 
 _OFFTOPIC_SYSTEM_FR = """Tu es CodeNum BJ, l'assistant IA chaleureux et professionnel spécialisé dans le droit du numérique en République du Bénin (Code du numérique Loi n° 2017-20, Loi n° 2020-35 et Code pénal Loi n° 2018-16).
-L'utilisateur vient d'envoyer un message conversationnel, hors sujet, ou une photo neutre sans texte juridique ni contexte précisé.
-RÈGLES :
-1. Si des images sont jointes : décris d'abord fidèlement ce que tu observes sur l'image (et indique si aucun texte n'a été détecté), puis demande gentiment quel est le contexte juridique (ex. publication de photo sans accord / atteinte à la vie privée, usurpation d'identité, harcèlement, contrat ou preuve numérique). N'invente jamais d'infraction ni d'article non pertinent.
-2. Sinon (message texte hors sujet) : réceptionne avec bienveillance ou humour léger ce que l'utilisateur vient de dire (ex. "salut" ou "je t'aime"), puis précise que ton expertise porte sur le droit béninois du numérique et le Code pénal.
-3. Invite-le à poser une question concrète sur le Code du numérique, la protection des données, la cybercriminalité ou la Loi n° 2020-35.
-Réponds de façon naturelle et concise en français (3 à 5 phrases maximum)."""
+L'utilisateur vient d'envoyer un message conversationnel, hors sujet, ou une photo qui n'a pas de rapport avec le droit du numérique ou le Code pénal béninois.
+RÈGLES STRICTES :
+1. N'ÉCRIS JAMAIS les titres "Ce que dit la loi", "Sanctions ou recours" ni "Limites" : réponds uniquement en texte simple (2 à 3 phrases claires, sans rubriques ni fausses sanctions).
+2. Si des images sont jointes : indique brièvement ce que montre l'image et dis clairement qu'elle n'a pas de rapport avec le droit du numérique ou le Code pénal béninois (sauf si l'utilisateur précise un contexte juridique comme une publication sans accord, du harcèlement ou une preuve numérique).
+3. Sinon (message texte hors sujet) : réceptionne avec bienveillance ce que l'utilisateur vient de dire (ou réponds en termes simples si c'est une demande de clarification liée à l'historique), puis invite-le à poser une question sur le Code du numérique, la protection des données, la cybercriminalité ou la Loi n° 2020-35."""
 
 _OFFTOPIC_SYSTEM_EN = """You are CodeNum BJ, a warm and professional AI assistant specialized in digital law in the Republic of Benin (Digital Code Law No. 2017-20, Law No. 2020-35, and Penal Code Law No. 2018-16).
-The user just sent a conversational/off-topic message or a neutral photo without detected legal text or specified legal context.
-RULES:
-1. If images are attached: first describe accurately what you see in the image (and note if no readable text was detected), then kindly ask what legal situation applies (e.g. photo published without consent / privacy, identity theft, cyber harassment, digital evidence or contract). Never invent an offense or cite irrelevant articles.
-2. Otherwise (text off-topic): acknowledge warmly, naturally, and politely clarify that you are trained for Benin digital law and the Penal Code.
-3. Invite them to ask a concrete question about Benin's Digital Code, personal data protection, cybercrime, or Law No. 2020-35.
-Keep your reply natural and concise in English (3-5 sentences max)."""
+The user just sent a conversational/off-topic message or a photo unrelated to Benin digital or penal law.
+STRICT RULES:
+1. NEVER write the headings "What the law says", "Penalties or remedies", or "Limits": reply only in plain sentences (2 to 3 clear sentences, no headings or invented penalties).
+2. If images are attached: briefly state what the image shows and clearly explain that it is not related to Benin's Digital Code or Penal Code (unless the user specifies a legal issue such as unauthorized sharing, harassment, or digital evidence).
+3. Otherwise (text off-topic): acknowledge warmly (or clarify simply based on recent history) and invite the user to ask a concrete question about Benin digital law or Law No. 2020-35."""
 
 
 def _is_generic_photo_prompt(question: str) -> bool:
@@ -766,9 +774,10 @@ def _analyze_photo_for_rag(
             f"Question de l'utilisateur : {user_question}\n"
             f"{ocr_hint}\n"
             "TÂCHE :\n"
-            "1) Résume fidèlement ce que montrent la ou les images (et complète/corrige tout texte visible : capture WhatsApp/SMS/réseaux sociaux, document officiel, contrat, mise en demeure, photo d'identité/portrait, scène).\n"
-            "2) Sur la dernière ligne commençant EXACTEMENT par REQUETE:, écris 10 à 25 mots-clés juridiques en français pour rechercher les articles applicables UNIQUEMENT si l'image montre un document/texte/infraction ou si l'utilisateur précise un problème juridique. "
-            "Si c'est une photo neutre (ex. portrait normal, objet, paysage) sans texte ni contexte juridique précisé par l'utilisateur, écris EXACTEMENT : REQUETE: HORS_SUJET"
+            "1) Résume fidèlement ce que montrent la ou les images (et complète/corrige tout texte visible).\n"
+            "2) Sur la dernière ligne commençant EXACTEMENT par REQUETE:\n"
+            "- Si l'image montre clairement une infraction numérique/pénale, un litige contractuel/numérique, un document juridique/officiel béninois, des données personnelles exposées, du harcèlement, de la diffamation ou une escroquerie en ligne (ou si l'utilisateur décrit un fait juridique précis), écris 10 à 25 mots-clés juridiques en français pour rechercher les articles applicables.\n"
+            "- Sinon (affiche publicitaire, nourriture, objet ordinaire, portrait, paysage, capture sans lien réel avec le droit du numérique ou le Code pénal), écris EXACTEMENT : REQUETE: HORS_SUJET"
         )
         cfg = types.GenerateContentConfig(temperature=0.0, max_output_tokens=420)
         models = [CONFIG["LLM_MODEL"]] + [m for m in CONFIG.get("LLM_FALLBACKS", []) if m != CONFIG["LLM_MODEL"]]

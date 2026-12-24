@@ -110,6 +110,11 @@ String get shareChat => isEn ? 'Share' : 'Partager';
   String get shareUnavailable => isEn
       ? 'Short share link unavailable right now. Please use Export PDF.'
       : 'Lien de partage court indisponible pour le moment. Utilisez Exporter en PDF.';
+  String get shareOfflineErr => isEn
+      ? 'Internet connection required to share a conversation.'
+      : 'Connexion Internet requise pour partager une discussion.';
+  String get shareGenerating =>
+      isEn ? 'Creating share link…' : 'Création du lien de partage…';
   String get photoSourceTitle => isEn ? 'Add a photo' : 'Ajouter une photo';
   String get takePhoto => isEn ? 'Take a photo' : 'Prendre une photo';
   String get importPhoto => isEn ? 'Import a photo' : 'Importer une photo';

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:codenum_bj/data/models/app_models.dart';
 import 'package:codenum_bj/data/repositories/auth_repository.dart';
 import 'package:codenum_bj/data/repositories/chat_repository.dart';
@@ -128,6 +130,81 @@ void main() {
     expect(en, contains('250000 CFA francs'));
     expect(en, contains('1 CFA franc.'));
   });
+
+  test('per-thread loading stays isolated when switching conversations', () async {
+    final repo = _ControlledChatRepo();
+    final vm = ChatViewModel(repository: repo);
+    await vm.initForUser('u1');
+
+    final sendFuture = vm.sendQuestion('Question discussion A');
+    await Future<void>.delayed(Duration.zero);
+
+    final threadAId = vm.activeThreadId!;
+    expect(vm.loading, isTrue);
+    expect(vm.isThreadLoading(threadAId), isTrue);
+
+    vm.openThread(
+      const ConversationThread(
+        id: 'conv-B',
+        title: 'Discussion B',
+        updatedAt: 1000,
+        messages: [
+          ChatMessage(id: 'b1', role: 'user', content: 'Salut B'),
+        ],
+      ),
+    );
+    expect(vm.activeThreadId, 'conv-B');
+    expect(vm.loading, isFalse);
+    expect(vm.statusMessage, isNull);
+    expect(vm.messages.length, 1);
+
+    repo.completeWith('Réponse pour A');
+    await sendFuture;
+
+    expect(vm.activeThreadId, 'conv-B');
+    expect(vm.messages.length, 1);
+    expect(vm.isThreadLoading(threadAId), isFalse);
+
+    final threadA = vm.threads.firstWhere((t) => t.id == threadAId);
+    expect(threadA.messages.last.content, 'Réponse pour A');
+  });
+}
+
+class _ControlledChatRepo extends ChatRepository {
+  _ControlledChatRepo()
+      : super(api: ApiService(), offlineRag: OfflineRagService());
+
+  final _ctrl = StreamController<ChatStreamEvent>();
+
+  @override
+  Future<void> warmupOffline() async {}
+
+  @override
+  Future<List<ConversationThread>> loadThreads(String userId) async => [];
+
+  @override
+  Future<void> saveThreads(String userId, List<ConversationThread> threads) async {}
+
+  @override
+  Stream<ChatStreamEvent> ask({
+    required String question,
+    required ProviderMode mode,
+    String? lawFilter,
+    String lang = 'fr',
+    String? imageBase64,
+    String? imageMime,
+    List<String> imagesBase64 = const [],
+    required List<ChatMessage> history,
+  }) =>
+      _ctrl.stream;
+
+  void completeWith(String answer) {
+    _ctrl.add(ChatStreamEvent(
+      type: 'done',
+      payload: ChatResponsePayload(answer: answer, sources: const [], refused: false),
+    ));
+    _ctrl.close();
+  }
 }
 
 class _FakeAuthViewModel extends AuthViewModel {

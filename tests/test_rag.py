@@ -320,3 +320,10 @@ def test_photo_ocr_and_analysis_fallback(monkeypatch):
     assert q2 == ""
     assert "aucun texte" in vis2.lower()
     assert len(imgs2) == 1
+
+    assert router_mod.is_followup_question("Je n'ai pas bien compris\nFaut m'expliquer ça de manière simple")
+    ctx_q = router_mod.contextualize_question(
+        "Je n'ai pas bien compris\nFaut m'expliquer ça de manière simple",
+        [{"role": "user", "content": "Publication diffamatoire sur Facebook sans accord"}],
+    )
+    assert "Facebook" in ctx_q

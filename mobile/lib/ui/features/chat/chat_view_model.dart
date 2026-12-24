@@ -17,11 +17,12 @@ class ChatViewModel extends ChangeNotifier {
   List<ChatMessage> _messages = [];
   List<ChatMessage> get messages => _messages;
 
-  bool _loading = false;
-  bool get loading => _loading;
+  final Map<String, String> _threadStatus = {};
+  bool get loading => _activeThreadId != null && _threadStatus.containsKey(_activeThreadId);
+  bool isThreadLoading(String threadId) => _threadStatus.containsKey(threadId);
 
-  String? _statusMessage;
-  String? get statusMessage => _statusMessage;
+  String? get statusMessage =>
+      _activeThreadId != null ? _threadStatus[_activeThreadId] : null;
 
   String? _lawFilter;
   String? get lawFilter => _lawFilter;
@@ -34,6 +35,7 @@ class ChatViewModel extends ChangeNotifier {
     _threads = await _repository.loadThreads(userId);
     _activeThreadId = null;
     _messages = [];
+    _threadStatus.clear();
     notifyListeners();
   }
 
@@ -50,11 +52,14 @@ class ChatViewModel extends ChangeNotifier {
 
   void openThread(ConversationThread thread) {
     _activeThreadId = thread.id;
-    _messages = List<ChatMessage>.from(thread.messages);
+    final idx = _threads.indexWhere((t) => t.id == thread.id);
+    final source = idx >= 0 ? _threads[idx].messages : thread.messages;
+    _messages = List<ChatMessage>.from(source);
     notifyListeners();
   }
 
   Future<void> deleteThread(String id) async {
+    _threadStatus.remove(id);
     _threads = _threads.where((t) => t.id != id).toList();
     if (_activeThreadId == id) {
       _activeThreadId = null;
@@ -94,15 +99,37 @@ class ChatViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _syncActiveThread(String firstQuestion) async {
-    final tid = _activeThreadId;
-    if (tid == null) return;
+  void _sortThreads() {
+    _threads.sort((a, b) {
+      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+      return b.updatedAt.compareTo(a.updatedAt);
+    });
+  }
+
+  void _applyThreadUpdate(
+    String threadId,
+    String firstQuestion,
+    List<ChatMessage> Function(List<ChatMessage> current) updater, {
+    bool touchTimestamp = true,
+  }) {
+    final idx = _threads.indexWhere((t) => t.id == threadId);
+    final current = idx >= 0 ? _threads[idx].messages : const <ChatMessage>[];
+    final nextMsgs = updater(current);
     final now = DateTime.now().millisecondsSinceEpoch;
-    final idx = _threads.indexWhere((t) => t.id == tid);
+    if (nextMsgs.isEmpty) {
+      if (idx >= 0) {
+        _threads.removeAt(idx);
+      }
+      if (_activeThreadId == threadId) {
+        _messages = [];
+        _activeThreadId = null;
+      }
+      return;
+    }
     if (idx >= 0) {
       _threads[idx] = _threads[idx].copyWith(
-        updatedAt: now,
-        messages: List<ChatMessage>.from(_messages),
+        updatedAt: touchTimestamp ? now : _threads[idx].updatedAt,
+        messages: List<ChatMessage>.from(nextMsgs),
       );
     } else {
       final cleanTitle = firstQuestion.length > 46
@@ -110,24 +137,30 @@ class ChatViewModel extends ChangeNotifier {
           : firstQuestion;
       _threads = [
         ConversationThread(
-          id: tid,
+          id: threadId,
           title: cleanTitle,
           updatedAt: now,
-          messages: List<ChatMessage>.from(_messages),
+          messages: List<ChatMessage>.from(nextMsgs),
         ),
         ..._threads,
       ];
     }
-    _threads.sort((a, b) {
-      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
-      return b.updatedAt.compareTo(a.updatedAt);
-    });
+    if (touchTimestamp) {
+      _sortThreads();
+    }
+    if (_activeThreadId == threadId) {
+      _messages = List<ChatMessage>.from(nextMsgs);
+    }
+  }
+
+  Future<void> _persistThreads() async {
     if (_userId.isNotEmpty) {
       await _repository.saveThreads(_userId, _threads);
     }
   }
 
   Future<void> toggleFeedback(String messageId, String value) async {
+    final tid = _activeThreadId;
     _messages = [
       for (final m in _messages)
         if (m.id == messageId)
@@ -137,8 +170,13 @@ class ChatViewModel extends ChangeNotifier {
         else
           m,
     ];
-    if (_messages.isNotEmpty) {
-      await _syncActiveThread(_messages.first.content);
+    if (tid != null && _messages.isNotEmpty) {
+      _applyThreadUpdate(
+        tid,
+        _messages.first.content,
+        (_) => List<ChatMessage>.from(_messages),
+      );
+      await _persistThreads();
     }
     notifyListeners();
   }
@@ -150,7 +188,7 @@ class ChatViewModel extends ChangeNotifier {
     VoidCallback? onNetworkFailure,
     VoidCallback? onAbortedRestore,
   }) async {
-    if (_loading || index < 0 || index >= _messages.length) return;
+    if (loading || index < 0 || index >= _messages.length) return;
     var userIdx = index;
     if (_messages[userIdx].role == 'assistant') {
       userIdx -= 1;
@@ -189,9 +227,11 @@ class ChatViewModel extends ChangeNotifier {
     final allImages = imagesBase64.isNotEmpty
         ? imagesBase64.take(10).toList()
         : (imageBase64 != null && imageBase64.isNotEmpty ? [imageBase64] : const <String>[]);
-    if ((q.isEmpty && allImages.isEmpty) || _loading) return;
+    if ((q.isEmpty && allImages.isEmpty) || loading) return;
 
-    _activeThreadId ??= 'conv-${DateTime.now().millisecondsSinceEpoch}';
+    final targetThreadId =
+        _activeThreadId ?? 'conv-${DateTime.now().millisecondsSinceEpoch}';
+    _activeThreadId = targetThreadId;
 
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final userMsg = ChatMessage(
@@ -211,14 +251,38 @@ class ChatViewModel extends ChangeNotifier {
     );
 
     final historySnapshot = List<ChatMessage>.from(baseMessages ?? _messages);
-    _messages = [...historySnapshot, userMsg, placeholder];
-    _loading = true;
-    _statusMessage = lang == 'en' ? 'Analyzing legal texts…' : 'Analyse des textes…';
+    final initialMsgs = [...historySnapshot, userMsg, placeholder];
+    final titleHint = q.isNotEmpty
+        ? q
+        : (lang == 'en' ? 'Photo analysis' : 'Analyse photo');
+
+    _threadStatus[targetThreadId] =
+        lang == 'en' ? 'Analyzing legal texts…' : 'Analyse des textes…';
+    _applyThreadUpdate(targetThreadId, titleHint, (_) => initialMsgs);
     notifyListeners();
 
     var acc = '';
     var sourcesBuf = <SourceItem>[];
     var aborted = false;
+    var receivedDone = false;
+    var wasViewingTargetOnAbort = false;
+
+    void cleanUpAborted() {
+      wasViewingTargetOnAbort = _activeThreadId == targetThreadId;
+      _applyThreadUpdate(targetThreadId, titleHint, (curr) {
+        if (acc.isEmpty) {
+          return curr
+              .where((m) => m.id != assistantId && m.id != userMsg.id)
+              .toList();
+        }
+        return [
+          for (final m in curr)
+            m.id == assistantId
+                ? m.copyWith(content: acc, sources: sourcesBuf)
+                : m,
+        ];
+      });
+    }
 
     await for (final ev in _repository.ask(
       question: q,
@@ -231,17 +295,28 @@ class ChatViewModel extends ChangeNotifier {
       history: historySnapshot,
     )) {
       if (ev.type == 'status') {
-        _statusMessage = lang == 'en' ? 'Drafting explanation…' : 'Rédaction de la réponse…';
+        _threadStatus[targetThreadId] =
+            lang == 'en' ? 'Drafting explanation…' : 'Rédaction de la réponse…';
         notifyListeners();
       } else if (ev.type == 'sources') {
         sourcesBuf = ev.sources ?? [];
-        _updateAssistant(assistantId, (m) => m.copyWith(sources: sourcesBuf));
+        _updateThreadAssistant(
+          targetThreadId,
+          assistantId,
+          (m) => m.copyWith(sources: sourcesBuf),
+        );
       } else if (ev.type == 'token') {
         acc += ev.token ?? '';
-        _updateAssistant(assistantId, (m) => m.copyWith(content: acc));
+        _updateThreadAssistant(
+          targetThreadId,
+          assistantId,
+          (m) => m.copyWith(content: acc),
+        );
       } else if (ev.type == 'done' && ev.payload != null) {
+        receivedDone = true;
         final p = ev.payload!;
-        _updateAssistant(
+        _updateThreadAssistant(
+          targetThreadId,
           assistantId,
           (m) => m.copyWith(
             content: p.answer.isNotEmpty ? p.answer : acc,
@@ -251,38 +326,47 @@ class ChatViewModel extends ChangeNotifier {
           ),
         );
       } else if (ev.type == 'cancelled') {
+        receivedDone = true;
         aborted = true;
-        if (acc.isEmpty) {
-          _messages = _messages
-              .where((m) => m.id != assistantId && m.id != userMsg.id)
-              .toList();
-          if (_messages.isEmpty && historySnapshot.isEmpty) {
-            _activeThreadId = null;
-          }
-        } else {
-          _messages = _messages.where((m) => m.id != assistantId).toList();
-        }
+        cleanUpAborted();
       }
     }
 
-    _loading = false;
-    _statusMessage = null;
+    if (!receivedDone) {
+      aborted = true;
+      cleanUpAborted();
+    }
+
+    _threadStatus.remove(targetThreadId);
     if (aborted) {
       onNetworkFailure?.call();
-      if (acc.isEmpty) {
+      if (acc.isEmpty && wasViewingTargetOnAbort) {
         onAbortedRestore?.call();
       }
     }
-    if (_messages.isNotEmpty) {
-      await _syncActiveThread(q);
-    }
+    await _persistThreads();
     notifyListeners();
   }
 
-  void _updateAssistant(String id, ChatMessage Function(ChatMessage) fn) {
-    _messages = [
-      for (final m in _messages) (m.id == id ? fn(m) : m),
-    ];
+  void _updateThreadAssistant(
+    String threadId,
+    String msgId,
+    ChatMessage Function(ChatMessage) fn,
+  ) {
+    final idx = _threads.indexWhere((t) => t.id == threadId);
+    if (idx >= 0) {
+      final updatedMsgs = [
+        for (final m in _threads[idx].messages) (m.id == msgId ? fn(m) : m),
+      ];
+      _threads[idx] = _threads[idx].copyWith(messages: updatedMsgs);
+      if (_activeThreadId == threadId) {
+        _messages = List<ChatMessage>.from(updatedMsgs);
+      }
+    } else if (_activeThreadId == threadId) {
+      _messages = [
+        for (final m in _messages) (m.id == msgId ? fn(m) : m),
+      ];
+    }
     notifyListeners();
   }
 

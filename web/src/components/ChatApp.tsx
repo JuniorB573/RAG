@@ -93,8 +93,10 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   const [activeView, setActiveView] = useState<"chat" | "library">("chat");
 
   const [input, setInput] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [threadStatus, setThreadStatus] = useState<Record<string, string>>({});
+  const activeThreadIdRef = useRef<string | null>(null);
+  const loading = Boolean(activeThreadId && threadStatus[activeThreadId]);
+  const statusMsg = activeThreadId ? (threadStatus[activeThreadId] ?? null) : null;
 
   const [darkMode, setDarkMode] = useState(true);
   const [lang, setLang] = useState<AppLang>(session.user.lang === "en" ? "en" : "fr");
@@ -144,9 +146,12 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
     title: string;
     url: string;
     copied: boolean;
+    loading?: boolean;
     error?: string;
   } | null>(null);
   const [sharingBusy, setSharingBusy] = useState(false);
+  const shareCacheRef = useRef<Map<string, string>>(new Map());
+  const shareReqIdRef = useRef<number>(0);
 
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
@@ -156,6 +161,18 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
   const speechQueueIdRef = useRef<number>(0);
   const dictatingBaseRef = useRef<string>("");
+  useEffect(() => {
+    activeThreadIdRef.current = activeThreadId;
+  }, [activeThreadId]);
+
+  useEffect(() => {
+    if (!activeThreadId) return;
+    const live = threads.find((tItem) => tItem.id === activeThreadId);
+    if (live) {
+      setMessages(live.messages);
+    }
+  }, [threads, activeThreadId]);
+
   const endRef = useRef<HTMLDivElement | null>(null);
 
   const t = getT(lang);
@@ -509,6 +526,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   const startNewChat = () => {
     stopSpeech();
     setActiveView("chat");
+    activeThreadIdRef.current = null;
     setActiveThreadId(null);
     setMessages([]);
     setSidebarOpen(false);
@@ -517,9 +535,11 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   const openThread = (thread: ConversationThread) => {
     stopSpeech();
     setActiveView("chat");
+    activeThreadIdRef.current = thread.id;
     setActiveThreadId(thread.id);
+    const live = threads.find((tItem) => tItem.id === thread.id) || thread;
     setMessages(
-      thread.messages.map((m) => ({
+      live.messages.map((m) => ({
         id: m.id,
         role: m.role,
         content: m.content,
@@ -536,9 +556,15 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
 
   const deleteThread = (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
+    setThreadStatus((prev) => {
+      const nextMap = { ...prev };
+      delete nextMap[id];
+      return nextMap;
+    });
     const next = threads.filter((tItem) => tItem.id !== id);
     persistThreads(next);
     if (activeThreadId === id) {
+      activeThreadIdRef.current = null;
       setActiveThreadId(null);
       setMessages([]);
     }
@@ -711,8 +737,24 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
   };
 
   const handleShareConversation = async (title: string, msgs: ChatMessage[]) => {
-    if (msgs.length === 0 || sharingBusy) return;
+    if (msgs.length === 0) return;
+    if (!isOnline || (typeof navigator !== "undefined" && !navigator.onLine)) {
+      setVoiceError(t.shareOfflineErr);
+      setTimeout(() => {
+        setVoiceError((curr) => (curr === t.shareOfflineErr ? null : curr));
+      }, 3200);
+      return;
+    }
+    const cacheKey = `${title}::${lang}::${msgs.map((m) => `${m.id}:${m.content.length}`).join("|")}`;
+    const cached = shareCacheRef.current.get(cacheKey);
+    if (cached) {
+      setShareModal({ title, url: cached, copied: false, loading: false });
+      return;
+    }
+
+    const reqId = ++shareReqIdRef.current;
     setSharingBusy(true);
+    setShareModal({ title, url: "", copied: false, loading: true });
     try {
       const url = await createShareLink({
         title,
@@ -720,11 +762,20 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
         author_name: `${session.user.prenom} ${session.user.nom}`.trim(),
         messages: msgs,
       });
-      setShareModal({ title, url, copied: false });
+      shareCacheRef.current.set(cacheKey, url);
+      if (shareReqIdRef.current !== reqId) return;
+      setShareModal((prev) =>
+        prev ? { title, url, copied: false, loading: false } : null
+      );
     } catch {
-      setShareModal({ title, url: "", copied: false, error: t.shareUnavailable });
+      if (shareReqIdRef.current !== reqId) return;
+      setShareModal((prev) =>
+        prev ? { title, url: "", copied: false, loading: false, error: t.shareUnavailable } : null
+      );
     } finally {
-      setSharingBusy(false);
+      if (shareReqIdRef.current === reqId) {
+        setSharingBusy(false);
+      }
     }
   };
 
@@ -764,7 +815,10 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
     setActiveView("chat");
 
     const threadId = activeThreadId || `conv-${Date.now()}`;
-    if (!activeThreadId) setActiveThreadId(threadId);
+    if (!activeThreadId) {
+      activeThreadIdRef.current = threadId;
+      setActiveThreadId(threadId);
+    }
 
     const nowTs = Date.now();
     const userMsg: ChatMessage = {
@@ -787,11 +841,38 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
     const initialList = [...baseList, userMsg, placeholder];
     setMessages(initialList);
     syncMessagesToThread(threadId, initialList, q);
-    setLoading(true);
-    setStatusMsg(t.analyzing);
+    setThreadStatus((prev) => ({ ...prev, [threadId]: t.analyzing }));
 
     let accText = "";
     let sourcesBuf: SourceItem[] = [];
+
+    const updateScopedAssistant = (updater: (m: ChatMessage) => ChatMessage) => {
+      setThreads((prev) => {
+        const nextThreads = prev.map((tItem) => {
+          if (tItem.id !== threadId) return tItem;
+          const nextMsgs = tItem.messages.map((m) =>
+            m.id === assistantId
+              ? updater({
+                  id: m.id,
+                  role: m.role,
+                  content: m.content,
+                  createdAt: m.createdAt,
+                  feedback: m.feedback,
+                  images: m.images,
+                  imageDataUrl: m.imageDataUrl,
+                  sources: m.sources,
+                  refused: m.refused,
+                })
+              : m
+          );
+          return { ...tItem, messages: nextMsgs };
+        });
+        try {
+          localStorage.setItem(threadsKey, JSON.stringify(nextThreads.slice(0, 30)));
+        } catch {}
+        return nextThreads;
+      });
+    };
 
     await streamChat(
       {
@@ -805,47 +886,55 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
         history: historyForApi,
       },
       {
-        onStatus: () => setStatusMsg(t.drafting),
+        onStatus: () =>
+          setThreadStatus((prev) => ({ ...prev, [threadId]: t.drafting })),
         onSources: (srcs) => {
           sourcesBuf = srcs;
-          setMessages((prev) =>
-            prev.map((m) => (m.id === assistantId ? { ...m, sources: srcs } : m))
-          );
+          updateScopedAssistant((m) => ({ ...m, sources: srcs }));
         },
         onToken: (piece) => {
           accText += piece;
-          setMessages((prev) =>
-            prev.map((m) => (m.id === assistantId ? { ...m, content: accText } : m))
-          );
+          updateScopedAssistant((m) => ({ ...m, content: accText }));
         },
         onDone: (payload) => {
-          setMessages((prev) => {
-            const finalized = prev.map((m) =>
-              m.id === assistantId
-                ? {
-                    ...m,
-                    content: payload.answer || accText,
-                    sources: sourcesBuf,
-                    refused: payload.refused,
-                    createdAt: Date.now(),
-                  }
-                : m
-            );
-            syncMessagesToThread(threadId, finalized, q);
-            return finalized;
+          updateScopedAssistant((m) => ({
+            ...m,
+            content: payload.answer || accText,
+            sources: sourcesBuf,
+            refused: payload.refused,
+            createdAt: Date.now(),
+          }));
+          setThreadStatus((prev) => {
+            const next = { ...prev };
+            delete next[threadId];
+            return next;
           });
-          setStatusMsg(null);
-          setLoading(false);
         },
         onError: () => {
-          setMessages((prev) => {
-            const cleaned = prev.filter((m) => m.id !== assistantId);
-            syncMessagesToThread(threadId, cleaned, q);
-            return cleaned;
+          setThreads((prev) => {
+            const nextThreads = prev
+              .map((tItem) => {
+                if (tItem.id !== threadId) return tItem;
+                const cleaned = tItem.messages.filter(
+                  (m) => m.id !== assistantId && (accText ? true : m.id !== userMsg.id)
+                );
+                return { ...tItem, messages: cleaned };
+              })
+              .filter((tItem) => tItem.messages.length > 0);
+            try {
+              localStorage.setItem(threadsKey, JSON.stringify(nextThreads.slice(0, 30)));
+            } catch {}
+            return nextThreads;
           });
+          if (activeThreadIdRef.current === threadId && !accText && baseList.length === 0) {
+            setMessages([]);
+          }
           setIsOnline(false);
-          setStatusMsg(null);
-          setLoading(false);
+          setThreadStatus((prev) => {
+            const next = { ...prev };
+            delete next[threadId];
+            return next;
+          });
         },
       }
     );
@@ -1011,14 +1100,16 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                     role="button"
                     tabIndex={0}
                     className={`relative group flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-xs cursor-pointer transition ${
-                      selected ? "bg-current/10 font-medium" : "opacity-80 hover:bg-current/5 hover:opacity-100"
+                      menuOpen ? "z-40 bg-current/10" : selected ? "bg-current/10 font-medium" : "hover:bg-current/5"
                     }`}
                   >
                     <div className="flex items-center gap-2 min-w-0 flex-1">
-                      {tItem.pinned ? (
+                      {threadStatus[tItem.id] ? (
+                        <Loader2 className="w-3.5 h-3.5 shrink-0 text-[#10B981] animate-spin" />
+                      ) : tItem.pinned ? (
                         <Pin className="w-3.5 h-3.5 shrink-0 text-[#10B981]" />
                       ) : (
-                        <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-50" />
+                        <MessageSquare className={`w-3.5 h-3.5 shrink-0 ${selected ? "opacity-70" : "opacity-50"}`} />
                       )}
                       {isEditing ? (
                         <input
@@ -1041,7 +1132,9 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
                           className={`w-full px-1.5 py-0.5 rounded border text-xs focus:outline-none focus:border-[#0B6E4F] ${inputBoxCls}`}
                         />
                       ) : (
-                        <span className="truncate">{tItem.title}</span>
+                        <span className={`truncate ${selected ? "" : "opacity-80 group-hover:opacity-100"}`}>
+                          {tItem.title}
+                        </span>
                       )}
                     </div>
                     {!isEditing && (
@@ -1285,7 +1378,7 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {activeView === "chat" && messages.length > 0 && (
+            {activeView === "chat" && messages.length > 0 && isOnline && (
               <button
                 type="button"
                 onClick={() => handleShareConversation(activeThreadTitle, messages)}
@@ -2053,13 +2146,22 @@ export default function ChatApp({ session, onSessionUpdate }: ChatAppProps) {
               </div>
               <button
                 type="button"
-                onClick={() => setShareModal(null)}
+                onClick={() => {
+                  shareReqIdRef.current += 1;
+                  setSharingBusy(false);
+                  setShareModal(null);
+                }}
                 className="opacity-65 hover:opacity-100"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            {shareModal.error ? (
+            {shareModal.loading ? (
+              <div className="flex items-center gap-2.5 py-3 text-xs opacity-80">
+                <Loader2 className="w-4 h-4 animate-spin text-[#10B981]" />
+                <span>{t.shareGenerating}</span>
+              </div>
+            ) : shareModal.error ? (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs leading-relaxed">
                 {shareModal.error}
               </div>
